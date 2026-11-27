@@ -1,0 +1,9 @@
+# dataset (downloaded automatically by the code)
+data/
+
+# local artifacts
+*.zip
+checkpoints/*_quick.pt
+report/*.log
+__pycache__/
+.ipynb_checkpoints/
