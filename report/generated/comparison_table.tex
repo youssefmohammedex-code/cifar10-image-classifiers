@@ -1,0 +1,10 @@
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Model & acc.\ (500) & acc.\ (10k) & predict (s) & stored (MB) & training \\
+\midrule
+$k$-NN, $k{=}3$, 5k train & 31.6 & 28.0 & 2.1 & 59 & -- \\
+$k$-NN, $k{=}3$, 45k train & 36.6 & 35.0 & 15.5 & 527 & -- \\
+MLP & 59.2 & 58.7 & 0.3 & 14.0 & 8.0 min \\
+CNN & 92.2 & 91.5 & 15.6 & 4.4 & 3.4 min \\
+\bottomrule
+\end{tabular}

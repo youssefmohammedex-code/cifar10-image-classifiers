@@ -1,0 +1,703 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt, topsep=4pt}
+
+% Every number below comes from report/build_assets.py
+\input{generated/results.tex}
+
+\newcommand{\knn}{$k$-NN}
+\newcommand{\R}{\mathbb{R}}
+\DeclareMathOperator*{\argmax}{arg\,max}
+
+\title{\textbf{CSE485/CSE488 Deep Learning}\\[2pt]
+       Assignment 2: Image Classifiers on CIFAR-10}
+\author{Youssef Mohammad Elsayed\\
+        Ain Shams University, Faculty of Engineering}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We build and compare image classifiers for CIFAR-10. A $k$-nearest-neighbor classifier is
+implemented from scratch with fully vectorized NumPy distance computations and tuned by 5-fold
+cross-validation; it reaches \knnTestAcc\% test accuracy on a 500-image subset (\knnFullAcc\% on the
+full test set when it memorizes all 45{,}000 training images). The multiclass SVM hinge loss and
+the softmax cross-entropy loss are implemented as vectorized forward passes and match PyTorch to
+$10^{-10}$. Two PyTorch networks are trained: an MLP on the same flattened pixels as \knn{}
+(\mlpAcc\%) and a convolutional network (\cnnNote\cnnAcc\%). Finally, all models are tested on
+\webN{} images from the internet passed through exactly the same preprocessing pipeline.
+\end{abstract}
+
+\tableofcontents
+\bigskip
+
+% =====================================================================
+\section{Overview}
+
+The project is organized as a small Python package (\texttt{src/}) and a demo notebook
+(\texttt{demo.ipynb}) that only calls the package; this report is built from the same code
+(\texttt{report/build\_assets.py}) so every number and figure here is reproducible.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Module & Responsibility \\
+\midrule
+\texttt{preprocess.py} & one preprocessing pipeline shared by dataset and internet images \\
+\texttt{data.py}       & loading, stratified split, \knn{} and PyTorch views of the data \\
+\texttt{knn.py}        & \knn{} classifier, vectorized distances, cross-validation \\
+\texttt{losses.py}     & SVM hinge and cross-entropy losses (forward pass only) \\
+\texttt{models.py}, \texttt{train.py} & MLP/CNN definitions, training and evaluation loop \\
+\texttt{inference.py}  & running every model on images from disk \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% =====================================================================
+\section{Data preparation}
+
+\paragraph{Dataset and splits.}
+CIFAR-10 contains 60{,}000 RGB images of size $32\times32$ in 10 balanced classes
+(Figure~\ref{fig:samples}). The official 50{,}000 training images are split into
+\textbf{45{,}000 training} and \textbf{5{,}000 validation} images with a \emph{stratified} split
+(exactly 500 per class), so that class proportions are identical in both. The 10{,}000 official
+test images are used only for final evaluation.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.62\linewidth]{samples.png}
+  \caption{Ten random training images per class.}
+  \label{fig:samples}
+\end{figure}
+
+\paragraph{Normalization.}
+Each pixel value $x\in\{0,\dots,255\}$ of channel $c$ is mapped to
+\begin{equation}
+  \tilde{x} = \frac{x/255 - \mu_c}{\sigma_c},
+\end{equation}
+where $\mu_c,\sigma_c$ are the per-channel mean and standard deviation computed on the
+\textbf{training split only}:
+$\mu = (\meanR, \meanG, \meanB)$ and $\sigma = (\stdR, \stdG, \stdB)$ for (R, G, B).
+Design justifications:
+\begin{itemize}
+  \item \emph{Training-only statistics.} Computing $\mu,\sigma$ on validation/test data would leak
+        information about the evaluation sets. The test set is therefore only approximately
+        standardized (its channel means are about $0.01$), as expected (Figure~\ref{fig:hist}).
+  \item \emph{Saved to disk.} The statistics are written to \texttt{checkpoints/norm\_stats.npz}
+        and reloaded for internet images, guaranteeing identical preprocessing.
+  \item \emph{Cast before arithmetic.} Images are converted to \texttt{float32} before any
+        subtraction: unsigned 8-bit arithmetic wraps around (e.g.\ $3-5=254$), which would
+        silently corrupt distances.
+  \item \emph{Per-channel standardization} puts all inputs on a comparable scale, which helps
+        gradient-based training, and removes the global color cast shared by all images.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{histograms.pdf}
+  \caption{Pixel distribution per channel before and after normalization (training set).}
+  \label{fig:hist}
+\end{figure}
+
+\paragraph{Model-specific shapes.}
+The same normalized $N\times32\times32\times3$ array is viewed in two ways:
+flat row vectors $X\in\R^{N\times3072}$ for \knn{} (and the MLP), and $N\times3\times32\times32$
+tensors (channels first) for the PyTorch convolution layers.
+
+\paragraph{Augmentation (neural networks only).}
+During training, each image is randomly flipped horizontally and randomly cropped to $32\times32$
+after zero-padding by 4 pixels. Since padding happens after normalization, the padded value 0
+corresponds to the dataset mean color rather than black. Validation and test images are never
+augmented.
+
+% =====================================================================
+\section{\texorpdfstring{$k$}{k}-Nearest Neighbor classifier}
+
+\subsection{Algorithm}
+Training simply stores the $N$ training vectors and labels ($O(1)$ time, $O(ND)$ memory).
+To classify a test vector, the $k$ training vectors closest in Euclidean ($L_2$) distance are found
+and their labels vote. For computational reasons \knn{} is run on a random subset of
+5{,}000 training and 500 test images (a full $10{,}000\times50{,}000$ distance matrix would need
+2\,GB in \texttt{float32} and make cross-validation impractical).
+
+\subsection{Vectorized $L_2$ distances (derivation)}
+For a test vector $x$ and training vector $y$,
+\begin{equation}
+  \|x-y\|_2^2 = \sum_d (x_d-y_d)^2 = \|x\|_2^2 + \|y\|_2^2 - 2\,x^\top y .
+\end{equation}
+Stacking $M$ test vectors in $X\in\R^{M\times D}$ and $N$ training vectors in
+$Y\in\R^{N\times D}$, and letting $a\in\R^{M}$, $b\in\R^{N}$ hold the squared row norms
+($a_i=\|X_i\|^2$, $b_j=\|Y_j\|^2$), the whole distance matrix is
+\begin{equation}
+  D = \sqrt{\max\!\left(0,\; a\,\mathbf{1}_N^\top + \mathbf{1}_M\, b^\top - 2\,X Y^\top\right)} \in \R^{M\times N},
+\end{equation}
+computed with one matrix product and two broadcast additions, with no Python loops.
+The $\max(0,\cdot)$ clamp is needed because floating-point cancellation can produce tiny negative
+values for nearly identical vectors, whose square root would be \texttt{NaN}.
+The cost is $O(MND)$ time, dominated by the highly optimized BLAS matrix product, and $O(MN)$
+memory; predictions are processed in batches of 1{,}000 test images to bound memory.
+
+\paragraph{Verification and speed.}
+The vectorized distances agree with naive one-loop and two-loop baselines to within
+\distErr{} (float32 rounding). These baselines are written only for this check (in the notebook and
+the report script); the classifier itself contains no loop-based distance code. Computing the $500\times5{,}000$ matrix takes
+\tVec\,s vectorized versus roughly \tOne\,s with one loop and \tTwo\,s with two loops
+(about $\speedOne\times$ and $\speedTwo\times$ slower). The loop versions spend their time in the
+Python interpreter and in allocating temporary arrays, while the vectorized version is a single
+cache-friendly BLAS call.
+
+\subsection{Voting and tie-breaking}
+With the indices of the $k$ nearest neighbors sorted by distance (found with
+\texttt{argpartition}, $O(N)$ per row, instead of a full sort), the votes are obtained without
+loops by one-hot encoding the neighbor labels and summing over neighbors. Even $k$, or any $k\ge3$
+with three or more classes present, can produce ties. Two rules were compared:
+\begin{itemize}
+  \item \emph{lowest label}: \texttt{argmax} returns the first maximum (the CS231n convention);
+  \item \emph{nearest} (used): among tied classes, the one owning the single closest neighbor wins.
+        It is implemented exactly with integers: with $n_c$ votes for class $c$ and $r_c\in[0,k]$ the
+        rank of its closest neighbor ($r_c=k$ if it has no vote),
+        \begin{equation}
+          \hat{y} = \argmax_c \; \big( n_c\,(k+1) - r_c \big).
+        \end{equation}
+        Because $0\le r_c\le k<k+1$, a larger vote count always wins, and $r_c$ only decides ties.
+\end{itemize}
+The lowest-label rule biases ties toward airplane/automobile regardless of the data; the nearest
+rule uses the distances and improved every $k\ge3$ in cross-validation (Table~\ref{tab:cv}).
+
+\subsection{Cross-validation of $k$}
+The 5{,}000 training images are split into 5 folds; each fold in turn is held out while the other
+four act as training data. For each fold the distance matrix is computed \emph{once} and the
+neighbors are sorted \emph{once} up to $\max k$; every candidate $k$ then reuses the first $k$
+sorted neighbors, so testing ten values of $k$ costs about the same as testing one.
+
+\begin{table}[H]
+  \centering
+  \caption{5-fold cross-validation accuracy (\%) for each $k$ and both tie-breaking rules.}
+  \label{tab:cv}
+  \input{generated/cv_table.tex}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.7\linewidth]{cv.pdf}
+  \caption{Cross-validation accuracy versus $k$ (grey dots: individual folds).}
+  \label{fig:cv}
+\end{figure}
+
+The best value is $k=\bestK$ (\cvBest\% $\pm$ \cvBestStd\%); with the lowest-label rule it would
+have been $k=\bestKLow$. The curve is fairly flat for small $k$ (differences are within one standard
+deviation across folds) and drops steadily for large $k$: voting over many neighbors averages over
+large, mostly irrelevant regions of pixel space and blurs the decision boundary toward the most
+common nearby classes.
+
+\subsection{Test results}
+With $k=\bestK$, \knn{} reaches \textbf{\knnTestAcc\%} on the 500 test images
+(\knnTestAccLow\% with the lowest-label rule; chance is 10\%).
+The confusion matrix (Figure~\ref{fig:conf-knn}) shows that \knn{} does best on classes with a
+distinctive global color layout (ship and airplane, typically on blue sea or sky) and worst on
+automobile and truck, whose colors and backgrounds vary widely, so their nearest neighbors in pixel
+space usually belong to other classes.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.55\linewidth]{confusion_knn.pdf}
+  \caption{\knn{} confusion matrix (rows: true class, normalized per row).}
+  \label{fig:conf-knn}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\linewidth]{distance_matrix.png}
+  \caption{Distances between 200 test and 1{,}000 training images, rows and columns sorted by class.}
+  \label{fig:dist}
+\end{figure}
+
+Figure~\ref{fig:dist} shows almost no block structure by class: pixel-space $L_2$ distance is
+dominated by overall brightness, color and background, not by object identity. This is the
+fundamental reason \knn{} on raw pixels is weak.
+
+% =====================================================================
+\section{Loss functions (forward pass only)}
+
+Let $s\in\R^{N\times C}$ be the class scores ($s_{ij}$ = score of class $j$ for example $i$) and
+$y_i$ the correct class. Both losses are averaged over examples,
+$L=\frac{1}{N}\sum_i L_i$, implemented without loops, and compute no gradients.
+
+\subsection{Multiclass SVM (hinge) loss}
+\begin{equation}
+  L_i = \sum_{j\neq y_i} \max\!\big(0,\; s_{ij} - s_{iy_i} + \Delta\big), \qquad \Delta = 1.
+\end{equation}
+The loss is zero once the correct score exceeds every other score by at least the margin $\Delta$.
+\emph{Vectorization:} gather the correct scores $s_{iy_i}$ with integer-array indexing into an
+$N\times1$ column, form the $N\times C$ margin matrix by broadcasting,
+$M=\max(0,\, s - s_{y} + \Delta)$, set $M_{iy_i}=0$ (otherwise each row would add a constant
+$\Delta$), and sum each row.
+
+\subsection{Softmax cross-entropy loss}
+The softmax turns scores into probabilities and the loss is the negative log-probability of the
+correct class:
+\begin{equation}
+  p_{ij} = \frac{e^{s_{ij}}}{\sum_k e^{s_{ik}}},\qquad
+  L_i = -\log p_{iy_i} = -s_{iy_i} + \log\sum_k e^{s_{ik}} .
+\end{equation}
+
+\paragraph{Numerical stability (derivation).}
+For any constant $m_i$,
+\begin{equation}
+  \frac{e^{s_{ij}-m_i}}{\sum_k e^{s_{ik}-m_i}}
+  = \frac{e^{-m_i}\,e^{s_{ij}}}{e^{-m_i}\sum_k e^{s_{ik}}}
+  = p_{ij},
+\end{equation}
+so subtracting the row maximum $m_i=\max_k s_{ik}$ does not change the result, but the largest
+exponent becomes $e^0=1$ and \texttt{exp} can no longer overflow. The implementation computes
+the log-softmax directly,
+\begin{equation}
+  \log p_{ij} = (s_{ij}-m_i) - \operatorname{log1p}\!\Big(\textstyle\sum_{k\neq k^*} e^{s_{ik}-m_i}\Big),
+  \qquad k^* = \argmax_k s_{ik},
+\end{equation}
+which also avoids $\log(0)$ when a probability underflows. The normalizer is written as $1+r$,
+where $r$ sums the \emph{other} classes, and $\log(1+r)$ is evaluated with \texttt{log1p}: for a
+confident prediction $r$ can be as small as $10^{-48}$, and $1+r$ would round to exactly 1 in
+double precision, reporting a loss of 0 instead of the true tiny value (this matters for the
+course question in Section~\ref{sec:ce-vs-svm}). For scores $(1000, 0, -1000)$ the naive formula
+returns \texttt{NaN}, while the stable version returns the exact losses 0 and 2000.
+
+\subsection{Verification}
+\begin{itemize}
+  \item \emph{Worked example} ($\Delta=1$, three classes, correct classes 0, 1, 2):
+        \[ s = \begin{pmatrix} 3.2 & 5.1 & -1.7\\ 1.3 & 4.9 & 2.0\\ 2.2 & 2.5 & -3.1 \end{pmatrix}
+           \;\Rightarrow\;
+           L^{\text{SVM}} = (\svmA,\ \svmB,\ \svmC),\quad
+           L^{\text{CE}} = (\ceA,\ \ceB,\ \ceC), \]
+        with means \svmMean{} and \ceMean{} respectively.
+  \item \emph{Agreement with PyTorch}: on random scores, both losses agree to $10^{-10}$ with the
+        PyTorch reference functions: \texttt{F.cross\_entropy}, and
+        \texttt{F.multi\_margin\_loss} multiplied by $C$ (PyTorch divides each example's sum
+        by $C$).
+  \item \emph{Expected initial values}: with near-zero scores, every $p_{ij}\approx 1/C$, so
+        $L_i\approx-\log(1/C)=\ln C=\ln 10\approx2.3026$ (measured \ceInit).
+        For the SVM, each of the
+        $C-1$ incorrect classes contributes $\max(0,0+1)=1$, giving $C-1=9$ (measured \svmInit).
+        These are standard sanity checks at the start of training.
+\end{itemize}
+
+\paragraph{SVM versus cross-entropy.}
+The hinge loss is satisfied once margins exceed $\Delta$ and then ignores the example completely;
+the cross-entropy is never exactly zero, since it always prefers an even higher correct
+probability. The cross-entropy also yields calibrated-looking probabilities, which we use when
+comparing classifier scores (Section~\ref{sec:compare}).
+
+% =====================================================================
+\section{Neural network classifiers (PyTorch)}
+
+\subsection{Architectures}
+\begin{itemize}
+  \item \textbf{MLP} (\paramsMlp\,M parameters): $3072\to1024\to512\to10$, each hidden layer followed
+        by BatchNorm, ReLU and dropout 0.3. It receives \emph{exactly the same flattened pixels} as
+        \knn{}, so any difference is due to learning a function rather than memorizing examples.
+  \item \textbf{CNN} (\paramsCnn\,M parameters): three blocks of
+        \[ [\text{Conv}3{\times}3 \to \text{BN} \to \text{ReLU}]\times2 \;\to\; \text{MaxPool}2{\times}2
+           \;\to\; \text{Dropout} \]
+        with 64, 128 and 256 channels (dropout 0.1/0.2/0.3), followed by global average pooling and
+        one linear layer.
+\end{itemize}
+
+\paragraph{Design justification.}
+Convolutions share small filters across all image positions, building in locality and
+translation equivariance, which the MLP and \knn{} must otherwise learn or lack entirely; pooling
+adds tolerance to small shifts. Stacked $3\times3$ convolutions give large receptive fields with
+few parameters. BatchNorm stabilizes and speeds up training (convolutions therefore have no bias,
+which BatchNorm's shift makes redundant), and Kaiming initialization matches ReLU activations.
+Global average pooling replaces large fully connected layers, which is why the CNN has three
+times fewer parameters than the MLP. Dropout and augmentation reduce overfitting.
+
+\subsection{Training}
+Both networks minimize the cross-entropy loss with SGD (Nesterov momentum 0.9, batch size 128)
+and a OneCycle learning-rate schedule (25\% linear warm-up to the peak rate, then cosine decay;
+peak 0.05 for the MLP, 0.1 for the CNN). Weight decay $5\times10^{-4}$ is applied to weight matrices
+only, not to biases or BatchNorm parameters. On a GPU, mixed-precision (float16) arithmetic is
+used for speed. After each epoch the model is evaluated on the validation set and the weights with
+the best validation accuracy are kept; the test set is used only once, at the end.
+The MLP was trained for \epochsMlp{} epochs on a CPU (\trainMinMlp{} min); the CNN for
+\epochsCnn{} epochs on \cnnDevice{} (\trainMinCnn{} min).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{history.pdf}
+  \caption{Training (dashed) and validation (solid) loss and accuracy. \cnnNote}
+  \label{fig:history}
+\end{figure}
+
+The MLP's training accuracy stays \emph{below} its validation accuracy throughout
+(Figure~\ref{fig:history}; final epoch \finalTrainMlp\% versus \finalValMlp\%): training batches are
+augmented and pass through dropout, while validation does not. The MLP is therefore underfitting,
+and longer training or a larger model would likely improve it. The CNN learns far faster and
+generalizes far better; its training accuracy overtakes validation only in the last epochs, as the
+learning rate decays (\finalTrainCnn\% versus \finalValCnn\%), and its validation loss keeps
+decreasing until the final epoch, so this small gap is not harmful overfitting.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.48\linewidth]{confusion_mlp.pdf}\hfill
+  \includegraphics[width=0.48\linewidth]{confusion_cnn.pdf}
+  \caption{Test-set confusion matrices: MLP (left) and CNN (right). \cnnNote}
+  \label{fig:conf-nn}
+\end{figure}
+
+% =====================================================================
+\section{Comparison: \texorpdfstring{$k$}{k}-NN versus neural networks}
+\label{sec:compare}
+
+\begin{table}[H]
+  \centering
+  \caption{Accuracy (\%) on the same 500 test images used for \knn{} and on the full 10{,}000-image
+           test set; time to classify 10{,}000 images (CPU); memory needed at test time; training time.}
+  \label{tab:compare}
+  \input{generated/comparison_table.tex}\cnnTableNote
+\end{table}
+
+\paragraph{Accuracy.}
+On identical inputs (the same flattened pixels and the same 45{,}000 training images), the MLP
+reaches \mlpAcc\% against \knnFullAcc\% for \knn{}. Giving \knn{} nine times more data (all
+45{,}000 images instead of 5{,}000) raises it only from \knnSubAcc\% to \knnFullAcc\% on the full
+test set, at nine times the memory and a correspondingly longer prediction time
+(Table~\ref{tab:compare}). Memorizing more examples does not fix the underlying problem that
+pixel distance is not a semantic similarity. The CNN, which exploits the spatial structure of
+images, reaches \cnnAcc\% with three times fewer parameters than the MLP: the right inductive bias
+matters more than model size.
+
+\paragraph{Cost.}
+\knn{} has no training cost but must store the whole training set and compare each test image to
+all of it, so prediction cost grows linearly with the data. The networks pay once at training time;
+afterwards they store a few megabytes of weights, and their prediction cost does not depend on the
+amount of training data (the CNN's prediction time in Table~\ref{tab:compare} is measured on a CPU;
+on a GPU it is far lower). \knn{}'s trade-off, cheap training and expensive prediction, is the
+opposite of what is wanted in practice.
+
+\paragraph{Classification scores.}
+The two kinds of classifiers also produce very different scores (Figure~\ref{fig:scores}). \knn{}
+scores are vote fractions $n_c/k$; with $k=\bestK$ only \knnDistinct{} distinct values occur, so
+they say little about confidence. For \zeroVote\% of the test images the true class receives no
+vote at all, so a cross-entropy on \knn{} scores would be infinite unless clipped. The network's
+softmax produces a continuous distribution (\cnnDistinct{} distinct values on 500 images) and is
+on average more confident when correct than when wrong (mean top score
+\topCnnRight{} versus \topCnnWrong{} for the CNN, \topKnnRight{} versus \topKnnWrong{} for \knn{}).
+Applying our Phase-3 losses to the trained networks' raw scores on the test set gives a
+cross-entropy of \ourCEMlp{} for the MLP (PyTorch: \torchCEMlp) and \ourCECnn{} for the CNN
+(PyTorch: \torchCECnn), and hinge losses of \ourSVMMlp{} and \ourSVMCnn.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{scores.pdf}
+  \caption{\knn{} vote fractions versus CNN softmax probabilities on the same test images. \cnnNote}
+  \label{fig:scores}
+\end{figure}
+
+% =====================================================================
+\section{Testing on images from the internet}
+
+\paragraph{Image set.}
+\webN{} openly licensed images were downloaded from Wikimedia Commons (credits in
+\texttt{custom\_images/CREDITS.md}): \webKnown{} images showing CIFAR-10 classes (at least two per
+class) and \webOther{} showing no CIFAR-10 class (a portrait drawing, a city skyline). Most are
+ordinary photographs; some are deliberately hard cases: a cartoon cat, a painted dog, a painted
+horse, a horse that is small in the frame, a very wide car photo and a black-and-white airplane.
+The true class is encoded in each file name.
+
+\paragraph{Identical preprocessing.}
+Each file is converted to RGB (handling grayscale, palette and transparent PNG images),
+center-cropped to a square so objects are not distorted, resized to $32\times32$ with an
+antialiasing (Lanczos) filter, and then passed through exactly the same normalization (statistics
+reloaded from disk) and reshaping as the CIFAR-10 images. As a check, a CIFAR image saved to
+disk as a transparent PNG and reloaded through this path is bit-identical to the original.
+
+\begin{table}[H]
+  \centering
+  \caption{Accuracy on the \webKnown{} labeled internet images versus the CIFAR-10 test set (\%), and
+           mean top score on labeled versus \texttt{other\_} images.}
+  \label{tab:web}
+  \input{generated/internet_table.tex}\cnnTableNote
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{internet.png}
+  \caption{Internet images (shown with the square crop the models see) and each model's prediction.
+           Green: correct; red: wrong; black: no CIFAR-10 class. \cnnNote}
+  \label{fig:web}
+\end{figure}
+
+\paragraph{Observations.}
+\begin{itemize}
+  \item \emph{The ranking carries over, the CNN generalizes best.} Every model loses some accuracy
+        compared with the CIFAR-10 test set (\knn{}: \webKnnAcc\% versus \knnFullAcc\%, MLP:
+        \webMlpAcc\% versus \mlpAcc\%, CNN: \webCnnAcc\% versus \cnnAcc\%): internet photos differ in
+        framing, resolution, lighting and background, and the set deliberately contains hard cases.
+        The CNN's drop is small: apart from the three hard cases discussed below, its top score on
+        every correctly classified image is above 0.95.
+  \item \emph{\knn{} matches backgrounds, not objects.} The cartoon cat on a uniform blue
+        background is classified as \emph{airplane} and the blue car cropped to its doors as
+        \emph{ship}, while both ships are classified correctly because sea and sky resemble CIFAR
+        ship photos. The MLP makes the same two mistakes.
+  \item \emph{Learned features survive cropping and style changes.} The center crop removes the
+        front and back of the very wide car photo; \knn{} and the MLP fail, but the CNN still
+        recognizes the automobile from its doors and windows. The CNN also classifies the cartoon
+        cat, the painted horse and the horse that is small in the frame correctly, although CIFAR-10
+        contains only photographs, while \knn{} and the MLP get all three wrong. Its confidence on
+        these three is clearly lower (0.66--0.76), reflecting the shift.
+  \item \emph{Systematic failure on dogs.} All three of the CNN's errors are dogs, each with low
+        confidence (below 0.6): a close-up head (\emph{frog}), a black dog on a pure white background
+        (\emph{airplane}, the white background resembling sky) and the painted dog (\emph{frog}).
+        These are not the cat/dog mix-ups that dominate the CNN's test-set errors
+        (Figure~\ref{fig:conf-nn}); they come from a tight close-up, a cut-out on an artificial
+        background and a painting, views that differ from typical CIFAR-10 dog photos.
+  \item \emph{No ``none of the above''.} Softmax and voting always distribute all of their mass
+        over the 10 known classes, so the \texttt{other\_} images still receive a label (the CNN calls
+        the portrait drawing a \emph{cat}). \knn{} is even more confident on them than on real class
+        images; the CNN is less confident on them (Table~\ref{tab:web}), which suggests a simple
+        rejection rule: refuse to answer when the top softmax score is below a threshold. In general,
+        detecting out-of-distribution inputs needs such an explicit mechanism.
+\end{itemize}
+
+% =====================================================================
+\section{Conceptual questions}
+
+The assignment hand-out does not list its questions, so this section answers the conceptual
+questions posed in the course material for this module: \textbf{Lecture~02 (Image Classification
+and Loss Functions)} and \textbf{Tutorial~2}, which cover exactly the topics of this assignment.
+Wherever possible, the answers are checked with our own implementation (\texttt{src/knn.py},
+\texttt{src/losses.py}); every number below is computed by \texttt{report/build\_assets.py}.
+Section~\ref{sec:extra-q} adds three questions from the CS231n assignment this one is adapted from.
+
+% ---------------------------------------------------------------------
+\subsection{\texorpdfstring{$k$}{k}-Nearest Neighbor}
+
+\paragraph{Q1. With $N$ training examples, how fast is training?}
+$O(1)$. Training only stores a reference to the data; nothing is computed. Our \texttt{train()}
+``trained'' on all 45{,}000 images in \tTrainKnn\,ms.
+
+\paragraph{Q2. With $N$ training examples, how fast is testing?}
+$O(N)$ per test image ($O(ND)$ with $D$ pixels): one distance to every training image. This is
+the wrong way round, since in practice we can afford slow training but need fast prediction.
+Table~\ref{tab:compare} confirms it: memorizing all 45{,}000 images instead of 5{,}000 makes
+prediction correspondingly slower, while a trained network's prediction cost does not depend on
+the amount of training data.
+
+\paragraph{Q3. What does Nearest Neighbor find on CIFAR-10?}
+Neighbors that share \emph{color and background}, not the object (Figure~\ref{fig:nn}). The white
+car on green grass is matched to deer in a forest, the white cat to a white dog, the frog in green
+foliage to a deer. The single nearest neighbor has the correct label for only \nnFirstCorrect\% of
+the 500 test images, which is the 1-NN accuracy.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.55\linewidth]{nearest_neighbors.png}
+  \caption{Test images (left column) and their six nearest training images by $L_2$ distance. The
+           nearest one is framed green if its label is correct, red otherwise.}
+  \label{fig:nn}
+\end{figure}
+
+\paragraph{Q4. Why choose an odd $K$?}
+With two classes and an even $K$ the vote can split evenly (1--1 for $K=2$); an odd $K$ always
+leaves one deciding vote. With 10 classes an odd $K$ is \emph{not} enough: ties are frequent for
+any $K$. On our 500 test images the top vote is tied for \tieTwo\% of images with $K=2$,
+\tieThree\% with $K=3$ (e.g.\ 1--1--1), \tieFour\% with $K=4$ and \tieFive\% with $K=5$. We
+therefore break ties by the nearest neighbor (Section~3.3), which improved every $K\ge3$ in
+cross-validation (Table~\ref{tab:cv}). Larger $K$ also smooths the decision boundaries: with $K=1$
+every outlier creates an ``island'' of its class.
+
+\paragraph{Q5. What is the best value of $K$, and the best distance metric?}
+Both are \emph{hyperparameters}: choices about the algorithm that are not learned from the
+training data but set before training. They are problem-dependent, so they must be chosen
+empirically on data the model is not evaluated on. We chose $K=\bestK$ by 5-fold
+cross-validation (Section~3.4). The metric is fixed to $L_2$ by the assignment; $L_1$ (sum of
+absolute differences) would be the other common choice. $L_1$ depends on the coordinate axes,
+while $L_2$ does not change under rotations, but neither measures semantic similarity
+(Figure~\ref{fig:nn}).
+
+\paragraph{Q6. Can we tune $K$ on the whole dataset, or on the test set?}
+\begin{itemize}
+  \item \emph{Tuning on the training data} is useless: with $K=1$ every training image is its own
+        nearest neighbor, so the score is perfect. Our classifier gets \selfAcc\% on 1{,}000 of its
+        own training images, a number that says nothing about new images.
+  \item \emph{Tuning on the test set} (the tutorial's four questions). Training accuracy is high
+        (100\% for $K=1$). Test accuracy is high too, but only because $K$ was chosen to make it
+        high, so a high score does not show that the model is good. Accuracy on truly new data
+        is likely lower, because the test labels have leaked into the model choice. This is
+        \emph{data leakage}.
+  \item \emph{What we did instead:} the data are split into training, validation and test sets
+        (Section~2). $K$ is chosen by cross-validation on training data only, the networks'
+        best epoch is chosen on the validation set, and the test set is used once, at the end.
+\end{itemize}
+
+\paragraph{Q7. Why cross-validate?}
+\emph{Robust evaluation:} one validation split can be lucky or unlucky. For $K=\bestK$ the five
+folds range from \foldMin\% to \foldMax\% accuracy, and the standard deviation across folds is
+\cvStdMin--\cvStdMax{} points for the $K$ values tested, as large as or larger than most
+differences between neighboring $K$ values (Table~\ref{tab:cv}). A single split could easily have
+picked a different $K$. \emph{Data efficiency:} every training image is used for both training and validation across
+the folds. In deep learning cross-validation is rarely used because training five times is
+expensive; for the networks we used a single validation split.
+
+% ---------------------------------------------------------------------
+\subsection{Multiclass SVM loss}
+
+The lecture's running example uses three images (cat, car, frog) with scores
+$(3.2, 5.1, -1.7)$, $(1.3, 4.9, 2.0)$ and $(2.2, 2.5, -3.1)$ for (cat, car, frog). Our
+implementation reproduces the lecture's losses $\svmA$, $\svmB$, $\svmC$, mean \svmMean.
+
+\paragraph{Q1. What happens to the loss if the car image's scores change a little?}
+Nothing: it stays 0. The car's margins are $4.9-1.3=3.6$ and $4.9-2.0=2.9$, both larger than
+$\Delta=1$, so a small change keeps every term at $\max(0,\text{negative})=0$. Adding
+$(+0.3, -0.2, +0.4)$ to the car's scores, our code still returns \svmCarNudge.
+
+\paragraph{Q2. What are the minimum and maximum possible loss for one example?}
+Minimum 0, when the correct class beats every other class by at least the margin; maximum
+$\infty$, since letting $s_{y_i}\to-\infty$ makes every term grow without bound. So
+$0\le L_i<\infty$.
+
+\paragraph{Q3. At initialization $W$ is small and random. What loss do we expect?}
+$L_i\approx C-1$. All scores are $\approx0$, so each of the $C-1$ incorrect classes contributes
+$\max(0,0-0+1)=1$. For CIFAR-10 that is 9; our implementation gives \svmInit{} on near-zero
+scores. This is a standard sanity check at the start of training.
+
+\paragraph{Q4. What if the sum also included the correct class ($j=y_i$)?}
+Every loss increases by exactly $\Delta=1$, since the extra term is
+$\max(0, s_{y_i}-s_{y_i}+1)=1$: our code gives \svmInclA, \svmInclB, \svmInclC{} (mean
+\svmInclMean{} instead of \svmMean). Adding a constant does not change which $W$ minimizes the
+loss.
+
+\paragraph{Q5. What if we used the mean instead of the sum?}
+Every loss is scaled by $1/(C-1)$: \svmAvgA, \svmAvgB, \svmAvgC{} (mean \svmAvgMean). Scaling by a
+positive constant also leaves the minimizer unchanged.
+
+\paragraph{Q6. Suppose we found a $W$ with $L=0$. Is it unique?}
+No. $2W$ doubles every score and therefore every margin; margins above 1 become margins above 2,
+still above 1, so $2W$ also has $L=0$ (our code returns \svmCarTwoW{} for the car image with doubled
+scores). $W$ and $2W$ do equally well on the training data, so choosing between them needs
+something beyond the data loss: \emph{regularization}, which prefers smaller weights. For the
+same reason the margin $\Delta$ is not tuned: any margin can be reached by rescaling $W$, and the
+real trade-off is set by the regularization strength.
+
+% ---------------------------------------------------------------------
+\subsection{Softmax cross-entropy loss}
+
+\paragraph{Q1. What are the minimum and maximum possible $L_i$?}
+Minimum 0, reached only if the correct class gets probability exactly 1, which softmax with
+finite scores never outputs, so 0 is never reached in practice. Maximum $\infty$, as
+$p_{y_i}\to0$ gives $-\log p_{y_i}\to\infty$.
+
+\paragraph{Q2. All scores are small random numbers. What is the loss?}
+$L_i=\ln C$. All scores $\approx0$ give $e^0=1$ for every class, so each class gets probability
+$1/C$ and $L_i=-\log(1/C)=\ln C$. For CIFAR-10, $\ln10\approx2.3026$; our implementation gives
+\ceInit.
+
+% ---------------------------------------------------------------------
+\subsection{Cross-entropy versus SVM}
+\label{sec:ce-vs-svm}
+
+Three datapoints with scores $[10,-2,3]$, $[10,9,9]$ and $[10,-100,-100]$, all with correct
+class 0. Table~\ref{tab:ce-svm} gives both losses, computed with our implementation, for the three
+questions.
+
+\begin{table}[H]
+  \centering
+  \caption{SVM and cross-entropy (CE) losses for the course's three datapoints (correct class 0).}
+  \label{tab:ce-svm}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    & \multicolumn{2}{c}{Q1: original scores} & \multicolumn{2}{c}{Q3: correct score $10\to20$} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    Datapoint & SVM & CE & SVM & CE \\
+    \midrule
+    $[10,-2,3]$       & 0 & \cePtA & 0 & \ceDblA \\
+    $[10,9,9]$        & 0 & \cePtB & 0 & \ceDblB \\
+    $[10,-100,-100]$  & 0 & \cePtC & 0 & \ceDblC \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Q1. What is the cross-entropy loss, and what is the SVM loss?}
+The SVM loss is 0 for all three, since every margin is at least 1. The cross-entropy is positive
+for all three, even for $[10,-100,-100]$, where it is \cePtC. With a plain $\log$ our code would
+have returned exactly 0 for that datapoint, because $1+3.4\times10^{-48}$ rounds to 1 in double
+precision; the \texttt{log1p} formulation (Section~4.2) returns the correct tiny value.
+
+\paragraph{Q2. What happens to each loss if the last datapoint's scores change slightly?}
+Changing $[10,-100,-100]$ to $[10,-90,-100]$: the SVM loss stays \svmPtChanged, because it ignores
+anything already beyond the margin, while the cross-entropy changes to \cePtChanged. The
+cross-entropy reacts to every score.
+
+\paragraph{Q3. What happens to each loss if the correct-class score doubles from 10 to 20?}
+The SVM loss stays 0, since every margin only grows. The cross-entropy decreases for all three
+datapoints (Table~\ref{tab:ce-svm}): it always prefers a larger gap.
+
+\paragraph{Takeaway.}
+The SVM is satisfied once the margin is met and then ignores the example; the cross-entropy is
+never fully satisfied and keeps pushing the correct probability toward 1. Consequently, adding a
+new training example that already meets all margins leaves the total SVM loss unchanged, but
+always changes the cross-entropy.
+
+% ---------------------------------------------------------------------
+\subsection{Additional questions (CS231n)}
+\label{sec:extra-q}
+
+\paragraph{A1. What causes the bright rows and columns in the distance matrix (Figure~\ref{fig:dist})?}
+A bright row is a test image that is far from almost all training images; a bright column is a
+training image far from almost all test images. Such images are unusual in pixel space, typically
+very bright or very dark or with strong uniform colors (e.g.\ a white background), so their
+$L_2$ distance to most images is large regardless of class.
+
+\paragraph{A2. Which preprocessing steps leave \knn{} with $L_1$ distance unchanged?}
+\begin{itemize}
+  \item Subtracting a global mean $\mu$, or a per-pixel mean $\mu_{ij}$: \textbf{unchanged}, since
+        $|(p-\mu)-(q-\mu)| = |p-q|$ for each pixel.
+  \item Subtracting the mean and dividing by a global standard deviation $\sigma$:
+        \textbf{unchanged ranking}, since all distances are scaled by the same factor $1/\sigma$.
+  \item Dividing by a per-pixel standard deviation $\sigma_{ij}$: \textbf{changes}, since pixels
+        are re-weighted differently and the neighbor ranking can change.
+  \item Rotating the coordinate axes of the data: \textbf{changes} for $L_1$, which depends on the
+        coordinate system ($L_2$ is rotation invariant).
+\end{itemize}
+Our per-channel standardization subtracts a mean (no effect) and divides each channel by its own
+$\sigma_c$. Since the three values differ only slightly (\stdR, \stdG, \stdB), this re-weights the
+channels a little and can change a few neighbor rankings, for $L_1$ and $L_2$ alike.
+
+\paragraph{A3. Why is the vectorized distance computation so much faster?}
+Python loops execute one interpreted operation per image pair ($M\cdot N$ iterations), each with
+overhead and temporary allocations. The vectorized version delegates the whole computation to a
+compiled BLAS matrix product that uses SIMD instructions, multiple cores and cache-friendly
+blocking: about \speedTwo$\times$ faster than the two-loop baseline here (Section~3.2).
+
+% =====================================================================
+\section{Conclusion}
+
+A \knn{} classifier on raw pixels is easy to implement and needs no training, but it is slow and
+memory hungry at test time and reaches only \knnTestAcc\% (\knnFullAcc\% with all training data),
+because pixel distances reflect color and background rather than objects. A learned classifier on
+the same input (MLP) reaches \mlpAcc\%, and the CNN, which exploits image structure, reaches
+\cnnNote\cnnAcc\%.
+The hinge and cross-entropy losses were implemented as stable, vectorized forward passes and
+verified against PyTorch. Tests on internet images show that all models suffer under domain shift
+and always pick one of the 10 classes, even for images that belong to none of them.
+
+\paragraph{Reproducibility.}
+Seed 0 is used throughout. The notebook runs the complete pipeline (its saved outputs come from
+the Colab GPU run that trained the CNN; the weights are in \texttt{checkpoints/}), and the script
+\texttt{report/build\_assets.py} regenerates every figure, table and number in this report.
+
+\end{document}
