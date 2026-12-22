@@ -1,0 +1,125 @@
+{
+  "test_images": 10000,
+  "accuracy": 0.9148,
+  "errors": 852,
+  "accuracy_per_class": {
+    "airplane": 0.922,
+    "automobile": 0.958,
+    "bird": 0.864,
+    "cat": 0.811,
+    "deer": 0.932,
+    "dog": 0.879,
+    "frog": 0.948,
+    "horse": 0.942,
+    "ship": 0.953,
+    "truck": 0.939
+  },
+  "most_confused": [
+    {
+      "pair": [
+        "cat",
+        "dog"
+      ],
+      "errors": 138,
+      "cat_as_dog": 80,
+      "dog_as_cat": 58
+    },
+    {
+      "pair": [
+        "automobile",
+        "truck"
+      ],
+      "errors": 56,
+      "automobile_as_truck": 24,
+      "truck_as_automobile": 32
+    },
+    {
+      "pair": [
+        "bird",
+        "deer"
+      ],
+      "errors": 56,
+      "bird_as_deer": 40,
+      "deer_as_bird": 16
+    },
+    {
+      "pair": [
+        "airplane",
+        "ship"
+      ],
+      "errors": 53,
+      "airplane_as_ship": 28,
+      "ship_as_airplane": 25
+    },
+    {
+      "pair": [
+        "airplane",
+        "bird"
+      ],
+      "errors": 45,
+      "airplane_as_bird": 19,
+      "bird_as_airplane": 26
+    }
+  ],
+  "right_answer_in_top_2": 0.9727,
+  "mean_score_right": 0.963089431768199,
+  "mean_score_wrong": 0.7227592681828654,
+  "accuracy_by_min_score": [
+    {
+      "min_score": 0.0,
+      "answered": 1.0,
+      "accuracy": 0.9148
+    },
+    {
+      "min_score": 0.5,
+      "answered": 0.9831,
+      "accuracy": 0.925033058691893
+    },
+    {
+      "min_score": 0.7,
+      "answered": 0.9213,
+      "accuracy": 0.9516986866384457
+    },
+    {
+      "min_score": 0.9,
+      "answered": 0.8357,
+      "accuracy": 0.9749910254876152
+    },
+    {
+      "min_score": 0.95,
+      "answered": 0.7843,
+      "accuracy": 0.9835522121637129
+    },
+    {
+      "min_score": 0.99,
+      "answered": 0.669,
+      "accuracy": 0.9935724962630792
+    }
+  ],
+  "internet_right": 19,
+  "internet_labeled": 22,
+  "internet_wrong": {
+    "dog_01.jpg": [
+      "frog",
+      0.499
+    ],
+    "dog_02.jpg": [
+      "airplane",
+      0.57
+    ],
+    "dog_03_painting.jpg": [
+      "frog",
+      0.453
+    ]
+  },
+  "internet_no_class": {
+    "other_portrait_painting.jpg": [
+      "cat",
+      0.657
+    ],
+    "other_skyscrapers.jpg": [
+      "frog",
+      0.594
+    ]
+  }
+}

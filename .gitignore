@@ -2,6 +2,8 @@
 data/
 
 # local artifacts
+.venv/
+.pytest_cache/
 *.zip
 checkpoints/*_quick.pt
 report/*.log
