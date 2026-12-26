@@ -18,4 +18,43 @@ jobs:
           python-version: "3.12"
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install numpy pillow matplotlib pytest
-      - run: python -m pytest -q
+      - run: python -m pytest -q tests
+
+  page:
+    name: demo page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install numpy pillow matplotlib pytest playwright==1.66.1
+      - run: python web/build.py
+      # The finished page, used like a visitor in the engines of Chrome, Firefox and Safari.
+      - run: playwright install --with-deps chromium firefox webkit
+      - run: python -m pytest -q web
+      - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  # Put the demo page online, only from main and only if everything else passed.
+  publish:
+    needs: [tests, page]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

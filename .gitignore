@@ -5,6 +5,9 @@ data/
 .venv/
 .pytest_cache/
 *.zip
+# the demo page: python web/build.py
+site/
+node_modules/
 checkpoints/*_quick.pt
 report/*.log
 __pycache__/

@@ -1,0 +1,8 @@
+{
+  "name": "cifar10-page",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@fontsource-variable/familjen-grotesk": "6.0.0"
+  }
+}

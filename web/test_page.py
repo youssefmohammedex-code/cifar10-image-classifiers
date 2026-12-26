@@ -1,0 +1,305 @@
+"""Use the finished demo page like a visitor, in the engines of Chrome, Firefox and Safari, on a computer and on a phone.
+
+    python web/build.py
+    pip install pytest playwright && playwright install firefox webkit      # on Linux also chromium
+    python -m pytest web
+
+WebKit is Safari's engine, but not Safari itself: an iPhone can still behave differently.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import functools
+import io
+import json
+import re
+import sys
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+from playwright.sync_api import Page, expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import predict  # noqa: E402
+from src import preprocess as pp  # noqa: E402
+from src.data import CLASSES  # noqa: E402
+
+SITE, PHOTOS = ROOT / "site", sorted((ROOT / "custom_images").glob("*.jpg"))
+VISITORS = {"chrome": ("chromium", None), "chrome-phone": ("chromium", "Pixel 7"), "firefox": ("firefox", None),
+            "safari": ("webkit", None), "safari-phone": ("webkit", "iPhone SE")}
+WAIT = 20_000
+
+
+class Server(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript"}  # Windows may differ
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class Listener(ThreadingHTTPServer):
+    request_queue_size = 64  # browsers ask for many files at once
+
+
+@pytest.fixture(scope="session")
+def expected() -> dict[str, np.ndarray]:
+    """What the Python code answers for our 24 photos."""
+    return dict(zip([p.name for p in PHOTOS], predict.classify(PHOTOS, predict.load_model("cnn")), strict=True))
+
+
+@pytest.fixture(scope="module")
+def address():
+    assert (SITE / "model.bin").exists(), "build the page first: python web/build.py"
+    server = Listener(("127.0.0.1", 0), functools.partial(Server, directory=str(SITE)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+
+
+@pytest.fixture(scope="module", params=VISITORS)
+def context(request):
+    engine, device = VISITORS[request.param]
+    with sync_playwright() as p:
+        edge = {"channel": "msedge"} if engine == "chromium" and sys.platform == "win32" else {}
+        browser = getattr(p, engine).launch(**edge)
+        yield browser.new_context(**(p.devices[device] if device else {}))
+        browser.close()
+
+
+@pytest.fixture
+def page(context, address):
+    page, errors = context.new_page(), []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    page.goto(address)
+    expect(page.locator("#name")).to_have_text("Frog", timeout=WAIT)
+    yield page
+    page.close()
+    assert not errors
+
+
+def fits(page: Page) -> bool:
+    return page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+
+
+def give(page: Page, image: Image.Image, kind: str = "PNG", **options) -> None:
+    """Choose a picture, as with the button, and wait for the answer."""
+    data = io.BytesIO()
+    image.save(data, kind, **options)
+    with answered(page):
+        page.set_input_files("#file", {"name": f"mine.{kind.lower()}", "mimeType": f"image/{kind.lower()}", "buffer": data.getvalue()})
+
+
+@contextlib.contextmanager
+def answered(page: Page):
+    """Wait until the next photo has its answer."""
+    before = page.get_attribute("#look", "data-answered")
+    yield
+    expect(page.locator("#look")).not_to_have_attribute("data-answered", before, timeout=WAIT)
+
+
+def seen(page: Page) -> np.ndarray:
+    """The 32 x 32 pixels on the page."""
+    data = page.evaluate("[...document.getElementById('pixels').getContext('2d').getImageData(0, 0, 32, 32).data]")
+    return np.array(data).reshape(32, 32, 4)[:, :, :3]
+
+
+def test_the_javascript_is_the_same_network(page, expected):
+    """Same pixels in: the same 32 x 32 to the last bit, and the same scores but for the 8-bit rounding."""
+    for path in PHOTOS:
+        with Image.open(path) as image:
+            side = min(image.size)
+            left, top = (image.width - side) // 2, (image.height - side) // 2
+            square = image.convert("RGB").crop((left, top, left + side, top + side)).convert("RGBA")
+        small, scores, areas = page.evaluate("""async ([bytes, side]) => {
+            const { Network, shrink } = await import("./network.js");
+            window.net ??= new Network(await (await fetch("model.bin")).arrayBuffer(), await (await fetch("info.json")).json());
+            const small = shrink(Uint8ClampedArray.from(atob(bytes), (c) => c.charCodeAt(0)), side);
+            const { scores, areas } = net.run(small);
+            return [[...small], scores, areas];
+        }""", [base64.b64encode(square.tobytes()).decode(), side])
+        assert np.array_equal(np.array(small).reshape(32, 32, 3), pp.load_image(path)), path.name
+        assert np.abs(np.array(scores) - expected[path.name]).max() < 0.03, path.name
+        assert len(areas) == 16
+
+
+def test_our_photos_get_the_answers_from_python(page, expected):
+    assert fits(page)
+    right = wrong = 0
+    for path in PHOTOS:
+        with answered(page):
+            page.locator(f"#photos img[src$='small_{path.name}']").click()
+        name = CLASSES[expected[path.name].argmax()].replace("automobile", "car")
+        expect(page.locator("#credit a")).to_have_attribute("href", re.compile("^https://commons.wikimedia.org/"))
+        expect(page.locator("#name")).to_have_text(re.compile(rf"^{name}\??$", re.I))
+        expect(page.locator("#scores .top dt")).to_have_text(name.capitalize())
+        meaning = page.inner_text("#meaning")
+        right += meaning.startswith("Right, ")
+        wrong += meaning.startswith("Wrong, it’s a dog.")
+        assert page.locator("#photos [aria-pressed=true]").count() == 1
+    facts = json.loads((SITE / "info.json").read_text(encoding="utf-8"))["facts"]
+    assert (right, right + wrong) == (facts["right"], facts["known"]) == (19, 22)
+    assert fits(page)
+
+
+def test_a_visitors_photo(page):
+    with answered(page):
+        page.set_input_files("#file", str(ROOT / "custom_images" / "truck_01.jpg"))
+    expect(page.locator("#credit")).to_be_empty()
+    expect(page.locator("#name")).to_have_text("Truck")
+    expect(page.locator("#meaning")).to_have_text(re.compile("^It is (over )?\\d+% sure\\.$"))
+    assert page.locator("#photos [aria-pressed=true]").count() == 0
+
+
+def test_unusual_pictures(page):
+    red, blue = (200, 30, 30), (30, 30, 200)
+    halves = Image.new("RGB", (400, 400), red)
+    halves.paste(blue, (0, 200, 400, 400))  # red above blue
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # a phone's note: turn this a quarter clockwise
+    give(page, halves, "JPEG", exif=exif, quality=95)
+    assert np.abs(seen(page)[16, 2] - blue).max() < 12 and np.abs(seen(page)[16, 29] - red).max() < 12
+    give(page, Image.new("RGBA", (300, 200), (0, 0, 0, 0)))  # clear is white, not black
+    assert (seen(page) == 255).all()
+    give(page, Image.new("L", (300, 200), 128))
+    assert (seen(page) == 128).all()
+    give(page, Image.new("CMYK", (300, 200), (0, 0, 0, 0)), "JPEG")
+    assert (seen(page) > 240).all()
+    give(page, Image.new("RGB", (1, 1), red))
+    assert (seen(page) == red).all()
+    expect(page.locator("#zoom")).to_be_disabled()
+    give(page, Image.new("RGB", (3000, 7), red))
+    assert (seen(page) == red).all()
+    give(page, halves.convert("P"), "GIF", save_all=True, append_images=[Image.new("P", (400, 400))])
+    give(page, halves.resize((7000, 5000)), "JPEG")  # 35 megapixels
+    assert np.abs(seen(page)[3, 16] - red).max() < 12 and np.abs(seen(page)[28, 16] - blue).max() < 12
+    expect(page.locator("#problem")).to_be_empty()
+    assert fits(page)
+
+
+def test_files_that_are_not_photos(page):
+    for name, data in (("notes.txt", b"hello"), ("broken.jpg", PHOTOS[0].read_bytes()[:300]), ("empty.png", b""), ("IMG_1.HEIC", b"\0\0\0\x18ftypheic")):
+        page.set_input_files("#file", {"name": name, "mimeType": "image/jpeg", "buffer": data})
+        expect(page.locator("#problem")).to_contain_text(name)
+        expect(page.locator("#name")).to_have_text("Frog")  # the last photo stays
+    expect(page.locator("#problem")).to_contain_text("only open in Safari")
+    page.locator("#photos button").nth(0).click()
+    expect(page.locator("#problem")).to_be_empty()
+    expect(page.locator("#name")).to_have_text("Airplane")
+
+
+def test_the_photo_can_be_moved_and_zoomed(page):
+    stripes = Image.new("RGB", (900, 300))
+    for i, color in enumerate(((255, 0, 0), (0, 255, 0), (0, 0, 255))):
+        stripes.paste(color, (i * 300, 0, i * 300 + 300, 300))
+    give(page, stripes)
+
+    def middle(color: str) -> None:
+        page.wait_for_function("""(want) => { const d = document.getElementById("pixels").getContext("2d").getImageData(16, 16, 1, 1).data;
+            return ["red", "green", "blue"][[...d.slice(0, 3)].indexOf(255)] === want; }""", arg=color, timeout=WAIT)
+
+    middle("green")
+    page.locator("#frame").scroll_into_view_if_needed()
+    box = page.locator("#frame").bounding_box()
+    x, y, wide = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, box["width"]
+    page.mouse.move(x - wide * 0.45, y)
+    page.mouse.down()
+    page.mouse.move(x, y, steps=4)
+    page.mouse.move(x + wide * 0.45, y, steps=4)
+    page.mouse.up()
+    middle("red")
+    page.mouse.move(x - wide * 0.4, y)  # let go: it must not follow any more
+    middle("red")
+    page.locator("#frame").focus()
+    for _ in range(40):  # stops at the edge
+        page.keyboard.press("ArrowRight")
+    middle("blue")
+    for _ in range(4):
+        page.keyboard.press("+")
+    assert float(page.input_value("#zoom")) == 2
+    page.locator("#zoom").fill("6")
+    middle("blue")
+    page.locator("#photos button").nth(0).click()
+    expect(page.locator("#zoom")).to_have_value("1")
+
+
+def test_the_parts_that_counted_can_be_shown(page):
+    expect(page.locator("#areas")).to_be_hidden()
+    page.locator("#counted").check()
+    expect(page.locator("#areas")).to_be_visible()
+    dark = page.evaluate("[...document.getElementById('areas').getContext('2d').getImageData(0, 0, 4, 4).data].filter((_, i) => i % 4 === 3)")
+    assert min(dark) == 0 and max(dark) > 100
+
+
+def test_white_text_can_be_read_on_every_wall(page):
+    for color in ((255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 0, 0), (255, 0, 255), (240, 200, 180)):
+        give(page, Image.new("RGB", (64, 64), color))
+        page.wait_for_timeout(600)  # the color fades in
+        rgb = page.evaluate("getComputedStyle(document.getElementById('wall')).backgroundColor.match(/\\d+/g).slice(0, 3).map(Number)")
+        part = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in rgb]
+        assert 1.05 / (0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2] + 0.05) >= 7, color
+
+
+def test_a_photo_can_be_dropped(page):
+    drop = """([bytes, name, type]) => {
+        const data = new DataTransfer();
+        if (bytes) data.items.add(new File([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], name, { type }));
+        else data.setData("text/plain", "https://example.com/cat.jpg");
+        for (const kind of ["dragenter", "dragover", "drop"]) document.body.dispatchEvent(new DragEvent(kind, { dataTransfer: data, bubbles: true, cancelable: true }));
+    }"""
+    page.evaluate(drop, [None, "", ""])
+    expect(page.locator("#problem")).to_contain_text("wasn’t a photo file")
+    with answered(page):
+        page.evaluate(drop, [base64.b64encode((ROOT / "custom_images" / "ship_02.jpg").read_bytes()).decode(), "boat.jpg", "image/jpeg"])
+    expect(page.locator("#name")).to_have_text("Ship")
+    expect(page.locator("#drop")).to_be_hidden()
+
+
+def test_failed_downloads_are_explained(context, address):
+    for file, said in (("model.bin", "network could not be loaded"), ("info.json", "Reload"), ("photos/frog_02.jpg", "photo could not be loaded")):
+        page = context.new_page()
+        page.route(f"**/{file}", lambda route: route.abort())
+        page.goto(address)
+        expect(page.locator("#problem")).to_contain_text(said, timeout=WAIT)
+        page.close()
+
+
+def test_the_model_is_downloaded_once_and_tried_twice(context, address):
+    page, asked = context.new_page(), []
+
+    def drop_the_first(route):
+        asked.append(route.request.url)
+        route.abort() if len(asked) == 1 else route.continue_()
+
+    page.route("**/model.bin", drop_the_first)
+    page.goto(address)
+    expect(page.locator("#name")).to_have_text("Frog", timeout=WAIT)
+    assert len(asked) == 2
+    page.unroute("**/model.bin")
+    page.close()
+
+
+def test_the_page_says_that_it_is_loading(context, address):
+    page, held = context.new_page(), []
+    page.route("**/model.bin", held.append)
+    page.goto(address)
+    expect(page.locator("#meaning")).to_contain_text("Loading the network", timeout=WAIT)
+    for route in held:
+        route.continue_()
+    page.unroute("**/model.bin")
+    expect(page.locator("#name")).to_have_text("Frog", timeout=WAIT)
+    page.close()
+
+
+def test_no_photo_leaves_the_device(page):
+    sent = []
+    page.on("request", lambda request: sent.append((request.method, request.url)))
+    give(page, Image.new("RGB", (200, 200), (10, 120, 40)))
+    assert all(method == "GET" and url.startswith(("blob:", "data:")) for method, url in sent), sent

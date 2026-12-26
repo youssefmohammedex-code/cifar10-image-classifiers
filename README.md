@@ -8,6 +8,8 @@ Three ways to recognize what is in a photo, compared on the same data: **k-neare
 
 *The CNN on photos it was never trained on, shown as the square crop it sees before shrinking to 32×32 pixels. Green is right, red is wrong. The last two show none of the 10 classes, but the model has to pick one. [Photo credits](custom_images/CREDITS.md).*
 
+**[Try it on your own photo in your browser](https://youssefmohammedex-code.github.io/cifar10-image-classifiers/)**: move and zoom the photo, and watch its answer change. The photo stays on your device.
+
 ## Results
 
 | Model | Test accuracy (10,000 images) | Internet photos (22) | Parameters | Training time |
@@ -46,6 +48,10 @@ These are the wrong answers it was most sure about:
 **Not all of them are the model's fault.** The first is a green frog that CIFAR-10 labels "cat". Others are hard at 32×32 pixels even for a person: a seaplane on the water, or a sailing boat against the sky.
 
 ## Try it on your own photo
+
+The quickest way is [the demo page](https://youssefmohammedex-code.github.io/cifar10-image-classifiers/). It runs the CNN in the browser, in plain JavaScript ([web/network.js](web/network.js)), with the weights stored in 8 bits: 1.1 MB instead of 4.4, and still 91.5% on the test images.
+
+Or in Python:
 
 ```
 pip install -r requirements.txt
@@ -94,10 +100,12 @@ To rebuild the report's PDF, run `tectonic report.tex` (or `pdflatex report.tex`
 
 ```
 pip install pytest
-python -m pytest -q
+python -m pytest -q tests
 ```
 
 19 tests, run on every push without downloading the dataset. They check k-NN against plain loops, the losses against PyTorch, image loading (phone photos stored sideways too), the data split, the command line, and that the saved CNN still gets 19 of the 22 photos right.
+
+The demo page has its own tests ([web/test_page.py](web/test_page.py)). They use it like a visitor, in the engines of Chrome, Firefox and Safari, and compare its answers with Python's.
 
 ## Project layout
 
@@ -110,6 +118,7 @@ checkpoints/         trained weights and normalization statistics
 custom_images/       24 internet photos, with credits
 report/              the report and the script that builds its figures
 tests/               pytest suite
+web/                 the demo page, its build script and its tests
 ```
 
 Built by Youssef Mohammad Elsayed for the Deep Learning course (CSE485/CSE488) at Ain Shams University.
