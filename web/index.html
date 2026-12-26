@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>What’s in the photo? A small network guesses from 32 × 32 pixels</title>
 <meta name="description" content="Drop in a photo and see what a small neural network makes of it. It runs in your browser, and the photo stays on your device.">
-<meta name="theme-color" content="#2c4a1c">
+<meta name="theme-color" content="#b9dda4">
 <meta property="og:title" content="What’s in the photo?">
 <meta property="og:description" content="Drop in a photo and see what a small neural network makes of it, from just 32 × 32 pixels.">
 <meta property="og:type" content="website">
@@ -19,68 +19,71 @@
 <script type="module" src="page.js"></script>
 </head>
 <body>
-<main>
-  <div class="wall" id="wall">
-    <div class="wide">
-      <header>
-        <h1>What’s in the photo?</h1>
-        <p>A small network guesses, from just 32 × 32 pixels. It knows ten things: airplanes, birds, cars, cats, deer, dogs, frogs, horses, ships and trucks.</p>
-      </header>
+<main class="wide">
+  <div class="top" id="top">
+    <div class="ask">
+      <h1>What’s in the photo?</h1>
+      <div class="reply" aria-live="polite">
+        <p id="name"></p>
+        <p id="meaning">Loading the network, about 1 MB…</p>
+      </div>
       <div class="pick">
         <label class="button" for="file">Choose your photo</label>
         <input id="file" type="file" accept="image/*">
-        <p><span class="mouse">Or drop one anywhere on this page.</span> Your photo stays on your device.</p>
+        <p><span class="mouse">Or drop one anywhere on this page.</span> It stays on your device.</p>
       </div>
       <p id="problem" role="alert"></p>
       <noscript><p>This page needs JavaScript. The project is <a href="https://github.com/youssefmohammedex-code/cifar10-image-classifiers">on GitHub</a>.</p></noscript>
-      <div class="look" id="look" hidden>
-        <figure>
-          <div class="frame" id="frame" tabindex="0" role="application" aria-label="The photo. Move the square with the arrow keys, zoom with plus and minus.">
-            <canvas id="photo" width="640" height="640"></canvas>
-          </div>
-          <figcaption>
-            <label class="zoom"><span>Zoom</span> <input id="zoom" type="range" min="1" max="6" step="0.05" value="1"></label>
-            <span id="hint"></span>
-          </figcaption>
-        </figure>
-        <figure>
-          <div class="frame">
-            <canvas id="pixels" width="32" height="32" role="img" aria-label="The same photo in 32 by 32 pixels"></canvas>
-            <canvas id="areas" width="4" height="4" hidden></canvas>
-          </div>
-          <figcaption><label class="tick"><input id="counted" type="checkbox"> Show the parts that counted most</label></figcaption>
-        </figure>
-        <section class="answer" aria-label="Answer">
-          <div aria-live="polite" aria-atomic="true">
-            <h2 id="name"></h2>
-            <p id="meaning">Loading the network, about 1 MB…</p>
-          </div>
-          <dl id="scores"></dl>
-        </section>
-      </div>
+    </div>
+    <div class="look" id="look">
+      <figure>
+        <div class="frame" id="frame" tabindex="0" role="application" aria-label="The photo. Move it with the arrow keys, zoom with plus and minus.">
+          <canvas id="photo" width="800" height="800"></canvas>
+        </div>
+        <figcaption>
+          <label class="zoom"><span>Zoom</span> <input id="zoom" type="range" min="1" max="6" step="0.05" value="1"></label>
+          <span id="hint"></span>
+        </figcaption>
+      </figure>
+      <figure>
+        <div class="frame">
+          <canvas id="pixels" width="32" height="32" role="img" aria-label="The same photo in 32 by 32 pixels"></canvas>
+          <canvas id="areas" width="4" height="4" hidden></canvas>
+        </div>
+        <figcaption>
+          <span>All the network gets: 32 × 32 pixels</span>
+          <label class="tick"><input id="counted" type="checkbox"> Show the parts that counted most</label>
+        </figcaption>
+      </figure>
       <p class="credit" id="credit"></p>
     </div>
   </div>
-  <div class="wide">
-    <section class="samples" id="samples" hidden>
-      <h2>Or try one of these</h2>
-      <p id="game"></p>
-      <ul id="photos"></ul>
-    </section>
-    <section class="about" id="about" hidden>
-      <div>
-        <h2>How it works</h2>
-        <p>The square you see is shrunk to 32 × 32 pixels, because the network learned from 45,000 pictures of that size. Small things in a photo disappear, so try zooming in on them.</p>
-        <p>The network is a CNN with 1.15 million learned numbers. It runs in your browser, in about 150 lines of JavaScript.</p>
-      </div>
-      <div>
-        <h2>How far to trust it</h2>
-        <p id="trust"></p>
-        <p>It always picks one of its ten things, even for a face or a skyline.</p>
-        <p><a href="https://github.com/youssefmohammedex-code/cifar10-image-classifiers">See the code and how it compares with simpler methods</a></p>
-      </div>
-    </section>
-  </div>
+
+  <section class="sorted" aria-labelledby="sorted">
+    <h2 id="sorted">It knows ten things. The surer it is of one, the more of the photo’s pixels pile up there.</h2>
+    <dl id="scores"></dl>
+  </section>
+
+  <section class="samples" id="samples" hidden>
+    <div class="lead">
+      <h2 id="game"></h2>
+      <p><span id="found" aria-live="polite"></span> <span id="extra"></span></p>
+      <button type="button" class="button" id="all">Try them all</button>
+    </div>
+    <ul id="photos"></ul>
+  </section>
+
+  <section class="trust" id="trust" hidden>
+    <h2>How far can you trust it?</h2>
+    <figure><div class="hundred" id="sure"></div><figcaption id="sure-text"></figcaption></figure>
+    <figure><div class="hundred" id="unsure"></div><figcaption id="unsure-text"></figcaption></figure>
+    <div class="words">
+      <p id="tested"></p>
+      <p>It always picks one of its ten things, even for a face or a skyline.</p>
+      <p>Small things in a photo disappear at 32 × 32 pixels, so try zooming in on them.</p>
+      <p>The network has 1.15 million learned numbers and runs in your browser, in about 150 lines of JavaScript. <a href="https://github.com/youssefmohammedex-code/cifar10-image-classifiers">See the code, and how it compares with simpler methods</a>.</p>
+    </div>
+  </section>
 </main>
 <div class="drop" id="drop" hidden>Drop the photo</div>
 </body>

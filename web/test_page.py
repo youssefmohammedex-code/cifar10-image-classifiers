@@ -78,7 +78,7 @@ def page(context, address):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
     page.goto(address)
-    expect(page.locator("#name")).to_have_text("Frog", timeout=WAIT)
+    expect(page.locator("#name")).to_have_text("A frog.", timeout=WAIT)
     yield page
     page.close()
     assert not errors
@@ -137,10 +137,10 @@ def test_our_photos_get_the_answers_from_python(page, expected):
             page.locator(f"#photos img[src$='small_{path.name}']").click()
         name = CLASSES[expected[path.name].argmax()].replace("automobile", "car")
         expect(page.locator("#credit a")).to_have_attribute("href", re.compile("^https://commons.wikimedia.org/"))
-        expect(page.locator("#name")).to_have_text(re.compile(rf"^{name}\??$", re.I))
-        expect(page.locator("#scores .top dt")).to_have_text(name.capitalize())
+        expect(page.locator("#name")).to_have_text(re.compile(rf"^(A|Maybe a)n? {name}[.?]$"))
+        expect(page.locator("#scores .top-score dt")).to_have_text(name.capitalize())
         meaning = page.inner_text("#meaning")
-        right += meaning.startswith("Right, ")
+        right += meaning.startswith("That’s right.")
         wrong += meaning.startswith("Wrong, it’s a dog.")
         assert page.locator("#photos [aria-pressed=true]").count() == 1
     facts = json.loads((SITE / "info.json").read_text(encoding="utf-8"))["facts"]
@@ -152,7 +152,7 @@ def test_a_visitors_photo(page):
     with answered(page):
         page.set_input_files("#file", str(ROOT / "custom_images" / "truck_01.jpg"))
     expect(page.locator("#credit")).to_be_empty()
-    expect(page.locator("#name")).to_have_text("Truck")
+    expect(page.locator("#name")).to_have_text("A truck.")
     expect(page.locator("#meaning")).to_have_text(re.compile("^It is (over )?\\d+% sure\\.$"))
     assert page.locator("#photos [aria-pressed=true]").count() == 0
 
@@ -188,11 +188,11 @@ def test_files_that_are_not_photos(page):
     for name, data in (("notes.txt", b"hello"), ("broken.jpg", PHOTOS[0].read_bytes()[:300]), ("empty.png", b""), ("IMG_1.HEIC", b"\0\0\0\x18ftypheic")):
         page.set_input_files("#file", {"name": name, "mimeType": "image/jpeg", "buffer": data})
         expect(page.locator("#problem")).to_contain_text(name)
-        expect(page.locator("#name")).to_have_text("Frog")  # the last photo stays
+        expect(page.locator("#name")).to_have_text("A frog.")  # the last photo stays
     expect(page.locator("#problem")).to_contain_text("only open in Safari")
     page.locator("#photos button").nth(0).click()
     expect(page.locator("#problem")).to_be_empty()
-    expect(page.locator("#name")).to_have_text("Airplane")
+    expect(page.locator("#name")).to_have_text("An airplane.")
 
 
 def test_the_photo_can_be_moved_and_zoomed(page):
@@ -238,13 +238,54 @@ def test_the_parts_that_counted_can_be_shown(page):
     assert min(dark) == 0 and max(dark) > 100
 
 
-def test_white_text_can_be_read_on_every_wall(page):
-    for color in ((255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 0, 0), (255, 0, 255), (240, 200, 180)):
-        give(page, Image.new("RGB", (64, 64), color))
-        page.wait_for_timeout(600)  # the color fades in
-        rgb = page.evaluate("getComputedStyle(document.getElementById('wall')).backgroundColor.match(/\\d+/g).slice(0, 3).map(Number)")
+def test_text_can_be_read_on_every_tint(page):
+    def light(rgb) -> float:
         part = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in rgb]
-        assert 1.05 / (0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2] + 0.05) >= 7, color
+        return 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2]
+
+    for color in ((255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 0, 0), (255, 0, 255), (240, 200, 180), (255, 0, 0), (0, 0, 255)):
+        give(page, Image.new("RGB", (64, 64), color))
+        tint = [int(v) for v in re.findall(r"\d+", page.evaluate("document.documentElement.style.getPropertyValue('--tint')"))]
+        assert (light(tint) + 0.05) / (light((16, 20, 16)) + 0.05) >= 10, (color, tint)
+        assert (light(tint) + 0.05) / (light((155, 15, 31)) + 0.05) >= 4.5, (color, tint)  # "wrong", in red
+
+
+def test_the_piles_are_as_tall_as_the_scores(page):
+    for name in ("frog_02", "dog_02", "horse_01_painting"):
+        with answered(page):
+            page.locator(f"#photos img[src$='small_{name}.jpg']").click()
+        page.wait_for_timeout(1500)  # they grow
+        said = page.locator("#scores dd").all_inner_texts()
+        filled = page.evaluate("""[...document.querySelectorAll("#scores canvas")].map((c) => {
+            const { width: w, height: h } = c, d = c.getContext("2d").getImageData(0, 0, w, h).data, lying = w > h * 2;
+            let far = 0;
+            for (let i = 0; i < w * h; i++) if (d[i * 4 + 3]) far = Math.max(far, lying ? i % w + 1 : h - Math.floor(i / w));
+            return far / (lying ? w : h); })""")
+        for text, share in zip(said, filled, strict=True):
+            score = {"<1%": 0.005, ">99%": 1.0}.get(text) or int(text[:-1]) / 100
+            assert abs(share - score) < 0.06, (name, said, filled)
+        assert fits(page)
+
+
+def test_trying_them_all(page):
+    expect(page.locator("#found")).to_have_text("Found 0 of 3.")
+    page.locator("#all").click()
+    expect(page.locator("#found")).to_have_text("You found all 3.", timeout=60_000)
+    expect(page.locator("#all")).to_be_hidden(timeout=60_000)
+    said = page.locator("#photos span").all_inner_texts()
+    assert len(said) == 24 and all(said)
+    assert [text for text in said if "wrong" in text] == ["Frog, wrong", "Airplane, wrong", "Frog, wrong"]
+    assert said[-2:] == ["Cat, none fit", "Frog, none fit"]
+    assert fits(page)
+
+
+def test_choosing_a_photo_stops_trying_them_all(page):
+    page.locator("#all").click()
+    expect(page.locator("#photos span").nth(1)).not_to_be_empty(timeout=WAIT)
+    give(page, Image.new("RGB", (64, 64), (200, 30, 30)))
+    page.wait_for_timeout(1500)
+    assert (seen(page) == (200, 30, 30)).all()  # still the visitor's own photo
+    expect(page.locator("#all")).to_be_visible()
 
 
 def test_a_photo_can_be_dropped(page):
@@ -258,7 +299,7 @@ def test_a_photo_can_be_dropped(page):
     expect(page.locator("#problem")).to_contain_text("wasn’t a photo file")
     with answered(page):
         page.evaluate(drop, [base64.b64encode((ROOT / "custom_images" / "ship_02.jpg").read_bytes()).decode(), "boat.jpg", "image/jpeg"])
-    expect(page.locator("#name")).to_have_text("Ship")
+    expect(page.locator("#name")).to_have_text("A ship.")
     expect(page.locator("#drop")).to_be_hidden()
 
 
@@ -280,7 +321,7 @@ def test_the_model_is_downloaded_once_and_tried_twice(context, address):
 
     page.route("**/model.bin", drop_the_first)
     page.goto(address)
-    expect(page.locator("#name")).to_have_text("Frog", timeout=WAIT)
+    expect(page.locator("#name")).to_have_text("A frog.", timeout=WAIT)
     assert len(asked) == 2
     page.unroute("**/model.bin")
     page.close()
@@ -294,7 +335,7 @@ def test_the_page_says_that_it_is_loading(context, address):
     for route in held:
         route.continue_()
     page.unroute("**/model.bin")
-    expect(page.locator("#name")).to_have_text("Frog", timeout=WAIT)
+    expect(page.locator("#name")).to_have_text("A frog.", timeout=WAIT)
     page.close()
 
 
