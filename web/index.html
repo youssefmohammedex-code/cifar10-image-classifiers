@@ -19,7 +19,7 @@
 <script type="module" src="page.js"></script>
 </head>
 <body>
-<main class="wide">
+<main>
   <div class="top" id="top">
     <div class="ask">
       <h1>What’s in the photo?</h1>
@@ -51,19 +51,20 @@
           <canvas id="areas" width="4" height="4" hidden></canvas>
         </div>
         <figcaption>
-          <span>All the network gets: 32 × 32 pixels</span>
-          <label class="tick"><input id="counted" type="checkbox"> Show the parts that counted most</label>
+          <span>32 × 32 pixels<span class="all-it-gets">, all it gets</span></span>
+          <label class="tick"><input id="counted" type="checkbox"> What mattered</label>
         </figcaption>
       </figure>
       <p class="credit" id="credit"></p>
     </div>
+    <section class="sorted" aria-labelledby="sorted">
+      <h2 id="sorted">It knows ten things. The surer it is of one, the more of the photo’s pixels pile up there.</h2>
+      <dl id="scores"></dl>
+    </section>
+    <canvas id="flight" aria-hidden="true"></canvas>
   </div>
 
-  <section class="sorted" aria-labelledby="sorted">
-    <h2 id="sorted">It knows ten things. The surer it is of one, the more of the photo’s pixels pile up there.</h2>
-    <dl id="scores"></dl>
-  </section>
-
+  <div class="wide">
   <section class="samples" id="samples" hidden>
     <div class="lead">
       <h2 id="game"></h2>
@@ -84,6 +85,7 @@
       <p>The network has 1.15 million learned numbers and runs in your browser, in about 150 lines of JavaScript. <a href="https://github.com/youssefmohammedex-code/cifar10-image-classifiers">See the code, and how it compares with simpler methods</a>.</p>
     </div>
   </section>
+  </div>
 </main>
 <div class="drop" id="drop" hidden>Drop the photo</div>
 </body>

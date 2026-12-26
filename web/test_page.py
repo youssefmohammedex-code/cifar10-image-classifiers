@@ -254,7 +254,11 @@ def test_the_piles_are_as_tall_as_the_scores(page):
     for name in ("frog_02", "dog_02", "horse_01_painting"):
         with answered(page):
             page.locator(f"#photos img[src$='small_{name}.jpg']").click()
-        page.wait_for_timeout(1500)  # they grow
+        page.wait_for_timeout(800)  # the page scrolls up by itself
+        page.locator("#scores").scroll_into_view_if_needed()
+        page.wait_for_timeout(500)
+        page.wait_for_function("document.getElementById('flight').width === 0", timeout=WAIT)  # they have landed
+        page.wait_for_timeout(300)
         said = page.locator("#scores dd").all_inner_texts()
         filled = page.evaluate("""[...document.querySelectorAll("#scores canvas")].map((c) => {
             const { width: w, height: h } = c, d = c.getContext("2d").getImageData(0, 0, w, h).data, lying = w > h * 2;
@@ -265,6 +269,82 @@ def test_the_piles_are_as_tall_as_the_scores(page):
             score = {"<1%": 0.005, ">99%": 1.0}.get(text) or int(text[:-1]) / 100
             assert abs(share - score) < 0.06, (name, said, filled)
         assert fits(page)
+
+
+def test_the_pixels_fly_from_the_picture_to_the_piles(page):
+    page.evaluate("document.querySelector('#scores').scrollIntoView({ block: 'end' })")
+    page.wait_for_timeout(600)
+    page.wait_for_function("document.getElementById('flight').width === 0", timeout=WAIT)
+    page.evaluate("""() => { window.flights = 0;
+        new MutationObserver(() => { if (document.getElementById("flight").width) window.flights++; })
+            .observe(document.getElementById("flight"), { attributes: true, attributeFilter: ["width"] }); }""")
+    give(page, Image.new("RGB", (64, 64), (200, 30, 30)))
+    page.wait_for_timeout(300)
+    page.evaluate("document.querySelector('#scores').scrollIntoView({ block: 'end' })")  # on a phone they wait for this
+    page.wait_for_function("window.flights > 0 && document.getElementById('flight').width === 0", timeout=WAIT)
+    page.locator("#zoom").fill("2")  # moving the same photo doesn't start it again
+    page.wait_for_timeout(500)
+    assert page.evaluate("window.flights") == 1
+
+
+def test_the_pixels_wait_until_the_page_stands_still(page):
+    page.evaluate("document.querySelector('#scores').scrollIntoView({ block: 'end' })")
+    page.wait_for_timeout(600)
+    page.wait_for_function("document.getElementById('flight').width === 0", timeout=WAIT)
+    page.evaluate("""() => { window.moved = 0;
+        const canvas = document.getElementById("flight");
+        let before = scrollY, flying = false;
+        const look = () => {
+            if (canvas.width && !flying && scrollY !== before) window.moved++;
+            flying = canvas.width > 0;
+            before = scrollY;
+            requestAnimationFrame(look);
+        };
+        look(); }""")
+    page.locator("#photos button").nth(3).click()  # the page scrolls up to the photo by itself
+    page.wait_for_timeout(1500)
+    page.evaluate("document.querySelector('#scores').scrollIntoView({ block: 'end' })")
+    page.wait_for_function("document.getElementById('flight').width > 0 || [...document.querySelectorAll('#scores canvas')].some((c) => c.getContext('2d').getImageData(c.width > 2 * c.height ? 4 : c.width >> 1, c.width > 2 * c.height ? c.height >> 1 : c.height - 4, 1, 1).data[3])", timeout=WAIT)
+    assert page.evaluate("window.moved") == 0
+
+
+def test_one_photo_fits_on_one_screen(context, address):
+    page = context.new_page()
+    for width, height in ((1366, 768), (1440, 900), (1920, 1080), (1280, 720)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(address)
+        expect(page.locator("#name")).to_have_text("A frog.", timeout=WAIT)
+        for photo in ("dog_02", "cat_03_cartoon"):  # the longest answer, and a doubtful one
+            with answered(page):
+                page.evaluate("(name) => document.querySelector(`img[src$='small_${name}.jpg']`).click()", photo)
+            assert page.evaluate("document.getElementById('scores').getBoundingClientRect().bottom + scrollY") <= height, (width, height, photo)
+        assert fits(page)
+    page.close()
+
+
+def test_the_names_under_the_piles_never_touch(context, address):
+    page = context.new_page()
+    page.goto(address)
+    expect(page.locator("#name")).to_have_text("A frog.", timeout=WAIT)
+    page.evaluate("document.querySelectorAll('#scores div').forEach((row) => row.classList.add('top-score'))")  # bold is the widest
+    for width, height in ((320, 568), (761, 1000), (820, 1180), (1000, 700), (1001, 700), (1200, 630), (1366, 600), (1366, 768), (2560, 1300)):
+        page.set_viewport_size({"width": width, "height": height})
+        gaps = page.evaluate("""[...document.querySelectorAll("#scores dt")].map((name) => {
+            const range = document.createRange();
+            range.selectNodeContents(name);
+            return name.getBoundingClientRect().right - range.getBoundingClientRect().right;
+        })""")
+        assert min(gaps) >= 2, (width, height, gaps)
+    page.close()
+
+
+def test_nothing_flies_for_visitors_who_want_less_motion(context, address):
+    page = context.new_page()
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(address)
+    expect(page.locator("#name")).to_have_text("A frog.", timeout=WAIT)
+    assert page.evaluate("document.getElementById('flight').width") == 0
+    page.close()
 
 
 def test_trying_them_all(page):
@@ -332,6 +412,9 @@ def test_the_page_says_that_it_is_loading(context, address):
     page.route("**/model.bin", held.append)
     page.goto(address)
     expect(page.locator("#meaning")).to_contain_text("Loading the network", timeout=WAIT)
+    page.wait_for_function("document.getElementById('pixels').getContext('2d').getImageData(16, 16, 1, 1).data[3] === 255", timeout=WAIT)  # the picture is there already
+    page.locator("#zoom").fill("2")
+    page.locator("#zoom").fill("1")
     for route in held:
         route.continue_()
     page.unroute("**/model.bin")

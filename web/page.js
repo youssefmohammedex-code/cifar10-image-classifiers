@@ -45,20 +45,21 @@ let answer = null;  // the network's last reply about it
 // ---- the network ------------------------------------------------------------------------------------------------
 
 const network = {
-  busy: true, next: false, id: 0, // busy until the model is there
+  busy: false, next: false, id: 0, loaded: false,
   async start() {
     this.worker = new Worker("worker.js", { type: "module" });
     this.worker.onmessage = ({ data }) => {
       this.busy = false;
-      if (data.id === this.id) show(data);
+      if (data.id === this.id && data.scores) show(data);
+      else if (data.id === this.id && !answer) picture(data.pixels);
       if (this.next) this.ask();
     };
     this.worker.onerror = broken;
     try {
       const model = await (await early).arrayBuffer();
       this.worker.postMessage({ model, info }, [model]);
-      this.busy = false;
-      if (this.next) this.ask();
+      this.loaded = true;
+      if (shot) this.ask();
     } catch (error) {
       console.error(error);
       broken();
@@ -97,19 +98,25 @@ function problem(text) {
 
 // ---- showing an answer ------------------------------------------------------------------------------------------
 
+/** The 32 x 32 pixels, and the page's color with them. */
+function picture(pixels) {
+  const context = $("pixels").getContext("2d"), image = context.createImageData(32, 32);
+  for (let i = 0; i < 1024; i++) image.data.set([pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2], 255], i * 4);
+  context.putImageData(image, 0, 0);
+  tint(pixels);
+}
+
 function show(reply) {
   answer = reply;
-  const picture = $("pixels").getContext("2d"), image = picture.createImageData(32, 32);
-  for (let i = 0; i < 1024; i++) image.data.set([reply.pixels[i * 3], reply.pixels[i * 3 + 1], reply.pixels[i * 3 + 2], 255], i * 4);
-  picture.putImageData(image, 0, 0);
-  tint(reply.pixels);
+  picture(reply.pixels);
   shade();
 
   const score = Math.max(...reply.scores), winner = reply.scores.indexOf(score), name = thing(info.classes[winner]);
   const sure = score >= UNSURE;
   $("name").textContent = sure ? `${capital(a(name))}.` : `Maybe ${a(name)}?`;
   $("meaning").textContent = `${verdict(winner)} ${sure ? `It is ${percent(score).replace(">", "over ")} sure.` : `It is only ${percent(score)} sure, and below 70% it’s right about half the time.`}`.trim();
-  piles.show(reply, winner);
+  piles.show(reply, winner, !shot.answered);
+  shot.answered = true;
   if (shot.sample && !shot.sample.said) note(shot.sample, winner, name);
   $("look").dataset.answered = shot.number; // for the tests
   shot.told();
@@ -136,68 +143,149 @@ function shade() {
 
 /** The photo's pixels in ten piles, as many in each as its share of the score. */
 const piles = {
-  canvases: [], shares: null, target: null, sets: [], frame: 0,
-  show({ pixels, scores }, winner) {
+  canvases: [], shares: null, target: null, sets: [], frame: 0, waiting: false, timer: 0,
+  show({ pixels, scores }, winner, fly) {
     // Dealt color by color, always to the pile that is furthest behind, so every pile gets the photo's colors in layers
-    const colors = Array.from({ length: 1024 }, (_, i) => [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]]);
-    const order = new Map(colors.map((color) => [color, layer(color) + light(color)]));
-    colors.sort((one, two) => order.get(one) - order.get(two));
+    const all = layers(Array.from({ length: 1024 }, (_, i) => ({ from: i, rgb: [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]] })));
     this.sets = scores.map(() => []);
-    colors.forEach((color, i) => {
+    all.forEach(({ from, rgb }, i) => {
       const behind = scores.map((score, k) => score * (i + 1) - this.sets[k].length);
-      this.sets[behind.indexOf(Math.max(...behind))].push(`rgb(${color.join(" ")})`);
+      this.sets[behind.indexOf(Math.max(...behind))].push({ from, color: `rgb(${rgb.join(" ")})` });
     });
-    this.target = scores.map((_, k) => this.sets[k].length);
+    this.target = this.sets.map((set) => set.length);
     this.shares ??= scores.map(() => 0);
     [...$("scores").children].forEach((row, k) => {
       row.classList.toggle("top-score", k === winner);
       row.querySelector("dd").textContent = percent(scores[k]);
     });
-    cancelAnimationFrame(this.frame);
-    this.step();
+    this.land();
+    this.waiting = (this.waiting || fly) && !still();
+    if (!this.waiting) { this.step(); return; }
+    this.shares = scores.map(() => 0);
+    this.draw();
+    this.soon();
+  },
+  /** Fly as soon as the page stands still with the piles in sight. On a phone they may be further down. */
+  soon() {
+    clearTimeout(this.timer);
+    const before = scrollY;
+    this.timer = setTimeout(() => {
+      const { top, bottom, height } = $("scores").getBoundingClientRect();
+      if (!this.waiting) return;
+      if (scrollY !== before) this.soon();
+      else if (Math.min(bottom, innerHeight) - Math.max(top, 0) >= height / 4) this.fly();
+    }, 120);
   },
   /** Each pile grows or shrinks toward its new size. */
   step() {
-    if (!this.target) return;
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    this.shares = this.shares.map((now, k) => (still || Math.abs(this.target[k] - now) < 2 ? this.target[k] : now + (this.target[k] - now) * 0.22));
+    this.shares = this.shares.map((now, k) => (still() || Math.abs(this.target[k] - now) < 2 ? this.target[k] : now + (this.target[k] - now) * 0.22));
     this.draw();
     if (this.shares.some((now, k) => now !== this.target[k])) this.frame = requestAnimationFrame(() => this.step());
   },
+  /** Stop whatever is moving. */
+  land() {
+    cancelAnimationFrame(this.frame);
+    $("flight").width = 0;
+    $("flight").style.visibility = "hidden";
+  },
+  /** Every pixel leaves its place in the picture and lands in its pile, the bottom rows first. */
+  fly() {
+    const ratio = Math.min(2, devicePixelRatio || 1), canvas = $("flight"), box = canvas.getBoundingClientRect();
+    const start = $("pixels").getBoundingClientRect(), cell = start.width / 32;
+    this.waiting = false;
+    this.shares = this.target.map(() => 0);
+    this.draw();
+    canvas.style.visibility = "visible";
+    canvas.width = Math.round(box.width * ratio);
+    canvas.height = Math.round(box.height * ratio);
+    const context = canvas.getContext("2d");
+    const moves = this.sets.flatMap((set, k) => {
+      const pile = this.canvases[k].getBoundingClientRect(), place = slots(this.canvases[k]), shrunk = pile.width / this.canvases[k].width;
+      return set.map(({ from, color }, i) => {
+        const [x, y, w, h] = place(i);
+        return { color, wait: (31 - Math.floor(from / 32)) * 14 + (from * 37 % 100) * 1.6,
+          a: [start.left - box.left + from % 32 * cell, start.top - box.top + Math.floor(from / 32) * cell, cell, cell],
+          b: [pile.left - box.left + x * shrunk, pile.top - box.top + y * shrunk, w * shrunk, h * shrunk] };
+      });
+    });
+    let began = 0;
+    const move = (now) => {
+      began ||= now;
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      let flying = false;
+      for (const { color, wait, a, b } of moves) {
+        const t = keep((now - began - wait) / 520, 0, 1), eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
+        if (t < 1) flying = true;
+        if (!t) continue;
+        const [x, y, w, h] = a.map((v, i) => (v + (b[i] - v) * eased) * ratio);
+        context.fillStyle = color;
+        context.fillRect(x, y, Math.max(1, w), Math.max(1, h));
+      }
+      if (flying) { this.frame = requestAnimationFrame(move); return; }
+      this.shares = [...this.target];
+      this.draw();
+      this.land();
+    };
+    this.frame = requestAnimationFrame(move);
+  },
   draw() {
-    const ratio = devicePixelRatio || 1;
     this.canvases.forEach((canvas, k) => {
-      const wide = Math.round(canvas.clientWidth * ratio), high = Math.round(canvas.clientHeight * ratio), lying = wide > high * 2;
-      if (!wide || !high) return;
-      if (canvas.width !== wide || canvas.height !== high) Object.assign(canvas, { width: wide, height: high });
-      // As square as possible, while all 1,024 exactly fill the space
-      const base = lying ? high : wide, tall = lying ? wide : high;
-      const across = Math.max(1, Math.round(Math.sqrt(1024 * base / tall))), rows = Math.ceil(1024 / across);
-      const side = (n) => Math.round(n * base / across), up = (n) => Math.round(n * tall / rows);
-      const gap = base / across >= 7 ? 1 : 0, context = canvas.getContext("2d");
-      const count = Math.round(this.shares[k]), set = this.sets[k].length ? this.sets[k] : ["#777"];
-      context.clearRect(0, 0, wide, high);
+      const place = slots(canvas), context = canvas.getContext("2d"), set = this.sets[k], count = Math.round(this.shares[k]);
+      context.clearRect(0, 0, canvas.width, canvas.height);
       for (let i = 0; i < count; i++) {
-        const x = i % across, y = Math.floor(i / across);
-        const w = side(x + 1) - side(x) - gap, h = up(y + 1) - up(y) - gap;
-        context.fillStyle = set[Math.floor(i * set.length / count)];
-        if (lying) context.fillRect(up(y), side(x), h, w); else context.fillRect(side(x), high - up(y + 1) + gap, w, h);
+        context.fillStyle = set.length ? set[Math.floor(i * set.length / count)].color : "#777";
+        context.fillRect(...place(i));
       }
     });
   },
 };
 
-const linear = (rgb) => Array.from(rgb, (v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
-const light = (rgb) => { const [r, g, b] = linear(rgb); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** Dark, then grays, then the colors around the wheel from red to purple: the layers of a pile. */
+/** Where the i-th square of a pile goes. As square as possible, while all 1,024 exactly fill the space. */
+function slots(canvas) {
+  const ratio = devicePixelRatio || 1;
+  const wide = Math.max(1, Math.round(canvas.clientWidth * ratio)), high = Math.max(1, Math.round(canvas.clientHeight * ratio));
+  if (canvas.width !== wide || canvas.height !== high) Object.assign(canvas, { width: wide, height: high });
+  const lying = wide > high * 2, base = lying ? high : wide, tall = lying ? wide : high;
+  const across = Math.max(1, Math.round(Math.sqrt(1024 * base / tall))), rows = Math.ceil(1024 / across), gap = base / across >= 7 ? 1 : 0;
+  const side = (n) => Math.round(n * base / across), up = (n) => Math.round(n * tall / rows);
+  return (i) => {
+    const x = i % across, y = Math.floor(i / across), w = side(x + 1) - side(x) - gap, h = up(y + 1) - up(y) - gap;
+    return lying ? [up(y), side(x), h, w] : [side(x), high - up(y + 1) + gap, w, h];
+  };
+}
+
+/** Sort pixels into the layers of a pile: dark, gray, then the colors around the wheel. Every other layer runs from
+    light to dark, so that neighbors meet at a similar brightness. Colors with only a few pixels join the grays. */
+function layers(all) {
+  const groups = new Map();
+  for (const pixel of all) {
+    const kind = layer(pixel.rgb);
+    if (!groups.has(kind)) groups.set(kind, []);
+    groups.get(kind).push(pixel);
+  }
+  for (const [kind, group] of groups) {
+    if (kind > 1 && group.length < 40) {
+      groups.delete(kind);
+      groups.set(1, [...(groups.get(1) ?? []), ...group]);
+    }
+  }
+  return [...groups].sort((one, two) => one[0] - two[0]).flatMap(([, group], n) =>
+    group.sort((one, two) => (light(one.rgb) - light(two.rgb)) * (n % 2 ? -1 : 1)));
+}
+
+/** 0 for dark, 1 for gray, 2 and up for a color from red to purple. */
 function layer([r, g, b]) {
   const most = Math.max(r, g, b), spread = most - Math.min(r, g, b);
   if (most < 50) return 0;
-  if (spread < 0.18 * most) return 2;
+  if (spread < 0.18 * most) return 1;
   const hue = (most === r ? (g - b) / spread + 6 : most === g ? (b - r) / spread + 2 : (r - g) / spread + 4) % 6;
-  return 4 + 2 * Math.floor(((hue + 0.25) % 6) * 2);
+  return 2 + Math.floor((hue + 0.25) % 6);
 }
+
+const linear = (rgb) => Array.from(rgb, (v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+const light = (rgb) => { const [r, g, b] = linear(rgb); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 
 /** Color the page with a light tint of the photo's strongest color, always light enough for black text (OKLab). */
 function tint(pixels) {
@@ -238,7 +326,7 @@ function place({ zoom = 1, x = null, y = null } = {}) {
   shot.top = Math.round(keep(y ?? middle(shot.height), 0, shot.height - shot.side));
   cut($("photo").width, $("photo").getContext("2d"));
   const across = shot.side < shot.width, down = shot.side < shot.height;
-  $("hint").textContent = across || down ? "Drag the photo to move it" : short() > 32 ? "Zoom in to move it" : "";
+  $("hint").textContent = across || down ? "Drag to move it" : short() > 32 ? "Zoom in to move it" : "";
   // On a phone, a swipe up or down scrolls the page unless the photo itself can move that way
   $("frame").style.touchAction = down ? "none" : "pan-y";
   network.ask();
@@ -275,7 +363,14 @@ function listen() {
   $("zoom").addEventListener("input", (event) => zoomTo(Number(event.target.value)));
   $("counted").addEventListener("change", shade);
   $("all").addEventListener("click", tryAll);
-  new ResizeObserver(() => { if (piles.shares) piles.draw(); }).observe($("scores"));
+  new ResizeObserver(() => {
+    if (!piles.target) return;
+    piles.land();
+    piles.waiting = false;
+    piles.shares = [...piles.target];
+    piles.draw();
+  }).observe($("scores"));
+  new IntersectionObserver(() => piles.soon(), { threshold: [0.25, 0.3, 0.5, 1] }).observe($("scores"));
   $("file").addEventListener("change", ({ target }) => { if (target.files[0]) own(target.files[0]); target.value = ""; });
 
   let inside = 0;

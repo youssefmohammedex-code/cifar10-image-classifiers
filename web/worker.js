@@ -9,5 +9,6 @@ onmessage = ({ data }) => {
     return;
   }
   const pixels = shrink(new Uint8ClampedArray(data.photo), data.side);
-  postMessage({ id: data.id, pixels, ...network.run(pixels) });
+  // Until the model has arrived, the pixels alone
+  postMessage({ id: data.id, pixels, ...network?.run(pixels) });
 };
