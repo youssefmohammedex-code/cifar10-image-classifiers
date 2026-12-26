@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 IMG_SIZE = 32
 
@@ -80,6 +80,8 @@ def to_nchw(X_norm: np.ndarray) -> np.ndarray:
 def load_image(path: str | Path, size: int = IMG_SIZE) -> np.ndarray:
     """Read any image file and return a uint8 (size, size, 3) array.
 
+    - Phones often store a photo sideways with a note saying how to turn it;
+      `exif_transpose` turns it upright, as photo apps do.
     - `.convert("RGB")` handles grayscale, palette and RGBA (PNG) images.
     - A centered square crop avoids stretching non-square photos, which would
       distort object shapes compared with CIFAR-10's square images.
@@ -89,7 +91,7 @@ def load_image(path: str | Path, size: int = IMG_SIZE) -> np.ndarray:
     the dataset images.
     """
     with Image.open(path) as f:                    # closes the file handle
-        img = f.convert("RGB")
+        img = ImageOps.exif_transpose(f).convert("RGB")
     w, h = img.size
     side = min(w, h)
     left, top = (w - side) // 2, (h - side) // 2

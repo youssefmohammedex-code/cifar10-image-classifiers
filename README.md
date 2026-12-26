@@ -97,7 +97,7 @@ pip install pytest
 python -m pytest -q
 ```
 
-18 tests, run on every push without downloading the dataset. They check k-NN against plain loops, the losses against PyTorch, image loading, the data split, the command line, and that the saved CNN still gets 19 of the 22 photos right.
+19 tests, run on every push without downloading the dataset. They check k-NN against plain loops, the losses against PyTorch, image loading (phone photos stored sideways too), the data split, the command line, and that the saved CNN still gets 19 of the 22 photos right.
 
 ## Project layout
 

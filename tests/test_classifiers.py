@@ -79,6 +79,17 @@ def test_any_image_mode_becomes_32x32_rgb(tmp_path, mode):
     assert x.shape == (32, 32, 3) and x.dtype == np.uint8
 
 
+def test_sideways_phone_photo_is_turned_upright(tmp_path):
+    upright = np.zeros((60, 60, 3), dtype=np.uint8)
+    upright[:30] = 255                                 # white on top
+    stored = Image.fromarray(np.rot90(upright))        # turned left, as a phone may store it
+    exif = stored.getexif()
+    exif[274] = 6                                      # "turn right to view"
+    stored.save(tmp_path / "phone.png", exif=exif)
+    x = pp.load_image(tmp_path / "phone.png")
+    assert x[:14].mean() > 250 and x[18:].mean() < 5
+
+
 # ---------------------------------------------------------------- models
 @pytest.mark.parametrize("name,millions", [("mlp", 3.68), ("cnn", 1.15)])
 def test_model_size_and_output_shape(name, millions):

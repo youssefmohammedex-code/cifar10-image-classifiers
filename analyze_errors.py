@@ -20,7 +20,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from src import data as D, inference as I, models as M, preprocess as pp
 from src import train as T, utils as U
@@ -61,7 +61,7 @@ def accuracy_by_threshold(score, correct, thresholds=THRESHOLDS) -> list[dict]:
 def center_square(path: Path, size: int = 200) -> np.ndarray:
     """The same square crop the model sees, before it is shrunk to 32x32."""
     with Image.open(path) as f:
-        im = f.convert("RGB")
+        im = ImageOps.exif_transpose(f).convert("RGB")
     s = min(im.size)
     left, top = (im.width - s) // 2, (im.height - s) // 2
     return np.asarray(im.crop((left, top, left + s, top + s)).resize((size, size)))
