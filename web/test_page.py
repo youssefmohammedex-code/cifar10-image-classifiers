@@ -373,7 +373,8 @@ def test_the_tour_goes_through_all_photos(page):
             assert low <= height + 12, (number, low, page.inner_text("#meaning"))
             assert fits(page)
             page.click("#next")
-    expect(page.locator("#found")).to_have_text("You found all 3.", timeout=WAIT)
+    expect(page.locator("#found")).to_have_text("All 3 are marked “wrong”.", timeout=WAIT)  # who only watched has found nothing
+    expect(page.locator("#game")).to_have_text("It gets 3 of these wrong.")
     expect(page.locator("#tour")).to_be_hidden(timeout=WAIT)
     expect(page.locator("#pick")).to_be_visible()
     expect(page.locator("#all")).to_be_hidden()
@@ -384,6 +385,18 @@ def test_the_tour_goes_through_all_photos(page):
     assert all(text.endswith("none fit") for text in said[-2:])
     assert fits(page)
 
+
+def test_finding_the_mistakes_yourself(page):
+    dogs = page.locator("#photos button:has(img[alt='Photo of a dog'])")
+    expect(dogs).to_have_count(3)
+    for number, line in enumerate(("Found 1 of 3.", "Found 2 of 3.", "You found all 3.")):
+        with answered(page):
+            dogs.nth(number).click()
+        expect(page.locator("#found")).to_have_text(line)
+    expect(page.locator("#game")).to_have_text("It gets 3 of these wrong. Can you find them?")
+    page.locator("#all").click()  # watching the rest afterwards takes nothing away
+    expect(page.locator("#where")).to_have_text("Photo 2 of 20", timeout=WAIT)
+    expect(page.locator("#found")).to_have_text("You found all 3.")
 
 def test_every_photo_of_the_tour_stays_long_enough(page):
     page.locator("#all").click()
@@ -412,10 +425,10 @@ def test_the_tour_can_be_paused_and_stopped(page):
     expect(page.locator("#pause")).to_have_text("Go on")
     page.click("#stop")
     expect(page.locator("#tour")).to_be_hidden()
-    page.wait_for_timeout(500)  # an answer that was already on its way
-    name = page.inner_text("#name")
-    page.wait_for_timeout(2500)
-    assert page.inner_text("#name") == name
+    chosen = page.locator("#photos button[aria-pressed=true] img")
+    photo = chosen.get_attribute("src")
+    page.wait_for_timeout(3000)
+    assert chosen.get_attribute("src") == photo  # no other photo comes after it
     page.locator("#all").click()  # and on with the rest
     expect(page.locator("#where")).to_have_text(re.compile("^Photo 1 of 2[01]$"))
     page.click("#stop")

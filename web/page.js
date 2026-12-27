@@ -454,8 +454,11 @@ function note(sample, winner, scores) {
   if (sample.said === "wrong") caption.append(el("small", {}, score(sample.label)));
   caption.className = sample.said;
   $("bars").textContent = "The dark part of each bar is how sure it was of the right thing.";
-  const { known, right } = info.facts, missed = known - right, found = info.photos.filter((photo) => photo.said === "wrong").length;
-  $("found").textContent = found === missed ? `You found all ${missed}.` : `Found ${found} of ${missed}.`;
+  const { known, right } = info.facts, missed = known - right, found = info.photos.filter((photo) => photo.said === "wrong");
+  sample.watched = tour.photo === sample;
+  const watched = found.some((photo) => photo.watched), all = found.length === missed; // who only watched has found nothing
+  $("found").textContent = !all ? `${watched ? "Seen" : "Found"} ${found.length} of ${missed}.` : watched ? `All ${missed} are marked “wrong”.` : `You found all ${missed}.`;
+  if (all && watched) $("game").textContent = `It gets ${missed} of these wrong.`;
   const left = info.photos.filter((photo) => !photo.said).length;
   $("all").hidden = !left;
   $("all").textContent = left > 1 ? `Watch it try the other ${left}` : "Watch it try the last one";
@@ -463,7 +466,7 @@ function note(sample, winner, scores) {
 
 /** Go through the photos not tried yet, slowly enough to follow. Choosing another photo ends it. */
 const tour = {
-  run: 0, paused: false, skip: false,
+  run: 0, paused: false, skip: false, photo: null,
   async start() {
     const run = ++this.run, photos = info.photos.filter((photo) => !photo.said);
     let mine = () => this.run === run;
@@ -474,6 +477,7 @@ const tour = {
       const number = latest + 1;
       mine = () => this.run === run && latest === number;
       this.skip = false;
+      this.photo = photo;
       $("where").replaceChildren(el("span", {}, "Photo "), `${i + 1} of ${photos.length}`);
       if (!await ours(photo) || !mine()) break;
       if (!i) $("top").scrollIntoView({ block: "start", behavior: still() ? "auto" : "smooth" }); // not earlier: a new photo stops the scrolling
@@ -506,6 +510,7 @@ const tour = {
   end(finished) {
     const focused = $("tour").contains(document.activeElement);
     this.run++;
+    this.photo = null;
     this.show(false);
     this.pause(false);
     if (finished) $("samples").scrollIntoView({ block: "start", behavior: still() ? "auto" : "smooth" });
