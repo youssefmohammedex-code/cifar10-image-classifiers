@@ -24,6 +24,12 @@ h1 { font-weight: 400; }
 .pick p { margin-top: 0.5rem; font-size: 1rem; }
 .button { display: inline-block; padding: 0.8rem 1.5rem; border: 0; background: var(--ink); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
 .button:hover { background: #333a33; }
+.button.light { background: none; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
+.button.light:hover { background: rgb(255 255 255 / 0.5); }
+#pause { min-width: 7.2rem; }
+#tour .button { padding-inline: 1.2rem; }
+#where { font-variant-numeric: tabular-nums; }
+#game:focus { outline: none; }
 .pick input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .pick:has(input:focus-visible) .button { outline: 3px solid var(--ink); outline-offset: 3px; }
 #problem:not(:empty) { margin-top: 1rem; padding: 0.7rem 1rem; background: #fff; color: var(--wrong); font-weight: 600; overflow-wrap: anywhere; }
@@ -64,6 +70,9 @@ figcaption { font-size: 1rem; line-height: 1.35; }
 .samples img { display: block; width: 100%; height: auto; }
 .samples li span { display: block; min-height: 1.45em; padding-top: 0.2rem; }
 .samples li .wrong { color: var(--wrong); font-weight: 700; }
+.samples li small { display: block; color: var(--ink); font-size: inherit; font-weight: 400; }
+/* All of the score: dark for the right thing, red for the wrong answer, pale for the rest */
+.samples li i { display: block; height: 0.5rem; margin: 0.1rem 0 0.25rem; background: linear-gradient(to right, var(--ink) var(--right), var(--wrong) var(--right) var(--said), rgb(0 0 0 / 0.16) var(--said)); }
 .samples li button:hover img { outline: 3px solid var(--ink); }
 .samples li button[aria-pressed="true"] img { outline: 5px solid var(--ink); }
 
@@ -124,12 +133,32 @@ figcaption { font-size: 1rem; line-height: 1.35; }
   .samples ul { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
   .samples li button { font-size: 0.95rem; line-height: 1.3; }
   .trust { gap: 1.25rem; }
+  /* While it goes through the photos, the answer, the photo and the piles share one screen */
+  .touring :is(.sorted h2, .look figcaption) { display: none; }
+  .touring h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* still read out */
+  .touring .ask { padding-top: 0.8rem; }
+  .touring #meaning { min-height: 2.7em; font-size: 1rem; }
+  .touring .pick { flex-wrap: nowrap; gap: 0.4rem; margin-top: 0.5rem; }
+  #tour .button { padding: 0.5rem 0.9rem; }
+  .touring #pause { min-width: 5.2rem; }
+  .touring #where { margin-left: auto; font-size: 0.95rem; white-space: nowrap; }
+  .touring .look { margin-top: 0.7rem; }
+  .touring .credit { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .touring #scores { gap: 0.1rem; margin-top: 0.4rem; font-size: 1rem; }
+  .touring #scores div { grid-template-rows: 1.25rem; line-height: 1.25rem; }
   .trust figcaption { font-size: 1rem; }
+}
+@media (max-width: 360px) {
+  .touring #name { font-size: 2.2rem; }
+  #tour .button { padding: 0.45rem 0.7rem; }
+  .touring #where span { display: none; }
+  .touring #scores div { grid-template-rows: 1.15rem; line-height: 1.15rem; }
 }
 @media (hover: none) { .mouse { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (forced-colors: active) {
   h1, #name { line-height: 1.15; }
   .button { border: 1px solid; }
+  .samples li i { forced-color-adjust: none; border: 1px solid CanvasText; background: linear-gradient(to right, CanvasText var(--right), GrayText var(--right) var(--said), Canvas var(--said)); }
   .hundred .right { background: CanvasText; forced-color-adjust: none; }
 }

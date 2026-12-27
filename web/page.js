@@ -114,19 +114,20 @@ function show(reply) {
   const score = Math.max(...reply.scores), winner = reply.scores.indexOf(score), name = thing(info.classes[winner]);
   const sure = score >= UNSURE;
   $("name").textContent = sure ? `${capital(a(name))}.` : `Maybe ${a(name)}?`;
-  $("meaning").textContent = `${verdict(winner)} ${sure ? `It is ${percent(score).replace(">", "over ")} sure.` : `It is only ${percent(score)} sure, and below 70% it’s right about half the time.`}`.trim();
+  const judged = verdict(winner, reply.scores), warning = /^(Wrong|No)/.test(judged) ? "." : ", and below 70% it’s right about half the time.";
+  $("meaning").textContent = `${judged} ${sure ? `It is ${percent(score).replace(">", "over ")} sure.` : `It is only ${percent(score)} sure${warning}`}`.trim();
   piles.show(reply, winner, !shot.answered);
   shot.answered = true;
-  if (shot.sample && !shot.sample.said) note(shot.sample, winner, name);
+  if (shot.sample && !shot.sample.said) note(shot.sample, winner, reply.scores);
   $("look").dataset.answered = shot.number; // for the tests
   shot.told();
 }
 
 /** For our own photos we know the right answer. */
-function verdict(winner) {
+function verdict(winner, scores) {
   if (!shot.sample) return "";
   if (shot.sample.label < 0) return "No answer can be right here: the photo shows none of its ten things.";
-  return shot.sample.label === winner ? "That’s right." : `Wrong, it’s ${a(thing(info.classes[shot.sample.label]))}.`;
+  return shot.sample.label === winner ? "That’s right." : `Wrong, it’s ${a(thing(info.classes[shot.sample.label]))}, which got ${percent(scores[shot.sample.label])}.`;
 }
 
 /** Darken the 16 areas that said little for the answer. */
@@ -209,12 +210,13 @@ const piles = {
       });
     });
     let began = 0;
+    const pace = $("tour").hidden ? 1 : 1.5; // slower when one photo follows the other
     const move = (now) => {
       began ||= now;
       context.clearRect(0, 0, canvas.width, canvas.height);
       let flying = false;
       for (const { color, wait, a, b } of moves) {
-        const t = keep((now - began - wait) / 520, 0, 1), eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
+        const t = keep(((now - began) / pace - wait) / 520, 0, 1), eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
         if (t < 1) flying = true;
         if (!t) continue;
         const [x, y, w, h] = a.map((v, i) => (v + (b[i] - v) * eased) * ratio);
@@ -342,8 +344,10 @@ const move = (dx, dy) => place({ zoom: Number($("zoom").value), x: shot.left + d
 function listen() {
   const frame = $("frame");
   let from = null;
+  const look = () => { if (!$("tour").hidden) tour.pause(); }; // whoever takes hold of a photo wants to stay with it
   frame.addEventListener("pointerdown", (event) => {
     if (event.button) return;
+    look();
     from = { x: event.clientX, y: event.clientY, left: shot.left, top: shot.top };
     frame.setPointerCapture(event.pointerId);
   });
@@ -358,11 +362,14 @@ function listen() {
     const step = shot.side / 16, zoom = Number($("zoom").value);
     const act = { ArrowLeft: () => move(-step, 0), ArrowRight: () => move(step, 0), ArrowUp: () => move(0, -step), ArrowDown: () => move(0, step),
       "+": () => zoomTo(zoom + 0.25), "=": () => zoomTo(zoom + 0.25), "-": () => zoomTo(zoom - 0.25) }[event.key];
-    if (act) { event.preventDefault(); act(); }
+    if (act) { event.preventDefault(); look(); act(); }
   });
-  $("zoom").addEventListener("input", (event) => zoomTo(Number(event.target.value)));
-  $("counted").addEventListener("change", shade);
-  $("all").addEventListener("click", tryAll);
+  $("zoom").addEventListener("input", (event) => { look(); zoomTo(Number(event.target.value)); });
+  $("counted").addEventListener("change", () => { look(); shade(); });
+  $("all").addEventListener("click", () => tour.start());
+  $("pause").addEventListener("click", () => tour.pause(!tour.paused));
+  $("next").addEventListener("click", () => { tour.skip = true; });
+  $("stop").addEventListener("click", () => { latest++; tour.end(false); }); // a photo still on its way stays away
   new ResizeObserver(() => {
     if (!piles.target) return;
     piles.land();
@@ -436,29 +443,75 @@ async function ours(sample) {
   }
 }
 
-/** Write what it said under one of our photos, and count the mistakes found. */
-function note(sample, winner, name) {
+/** Write what it said under one of our photos, with a bar for the right thing's share, and count the mistakes found. */
+function note(sample, winner, scores) {
   sample.said = sample.label < 0 ? "none" : sample.label === winner ? "right" : "wrong";
   const caption = $("photos").children[info.photos.indexOf(sample)].querySelector("span");
-  caption.textContent = capital(name) + { none: ", none fit", right: "", wrong: ", wrong" }[sample.said];
+  const score = (k) => `${capital(thing(info.classes[k]))} ${percent(scores[k])}`, bar = el("i");
+  bar.style.setProperty("--right", `${100 * (scores[sample.label] ?? 0)}%`);
+  bar.style.setProperty("--said", `${100 * (scores[sample.label] ?? 0) + (sample.said === "wrong" ? 100 * scores[winner] : 0)}%`);
+  caption.replaceChildren(bar, score(winner) + { none: ", none fit", right: "", wrong: ", wrong" }[sample.said]);
+  if (sample.said === "wrong") caption.append(el("small", {}, score(sample.label)));
   caption.className = sample.said;
+  $("bars").textContent = "The dark part of each bar is how sure it was of the right thing.";
   const { known, right } = info.facts, missed = known - right, found = info.photos.filter((photo) => photo.said === "wrong").length;
   $("found").textContent = found === missed ? `You found all ${missed}.` : `Found ${found} of ${missed}.`;
-  $("all").hidden = info.photos.every((photo) => photo.said);
+  const left = info.photos.filter((photo) => !photo.said).length;
+  $("all").hidden = !left;
+  $("all").textContent = left > 1 ? `Watch it try the other ${left}` : "Watch it try the last one";
 }
 
-/** Go through the photos not tried yet. Choosing another photo stops it. */
-async function tryAll() {
-  const reply = document.querySelector(".reply");
-  reply.setAttribute("aria-live", "off"); // a screen reader would read out every photo
-  for (const photo of info.photos.filter((one) => !one.said)) {
-    const before = latest;
-    if (!await ours(photo) || latest !== before + 1) break;
-    await shot.heard;
-    if (latest !== before + 1) break;
-  }
-  reply.setAttribute("aria-live", "polite");
-}
+/** Go through the photos not tried yet, slowly enough to follow. Choosing another photo ends it. */
+const tour = {
+  run: 0, paused: false, skip: false,
+  async start() {
+    const run = ++this.run, photos = info.photos.filter((photo) => !photo.said);
+    let mine = () => this.run === run;
+    this.show(true);
+    this.pause(false);
+    $("pause").focus({ preventScroll: true });
+    for (const [i, photo] of photos.entries()) {
+      const number = latest + 1;
+      mine = () => this.run === run && latest === number;
+      this.skip = false;
+      $("where").replaceChildren(el("span", {}, "Photo "), `${i + 1} of ${photos.length}`);
+      if (!await ours(photo) || !mine()) break;
+      if (!i) $("top").scrollIntoView({ block: "start", behavior: still() ? "auto" : "smooth" }); // not earlier: a new photo stops the scrolling
+      if (photos[i + 1]) new Image().src = `photos/${photos[i + 1].file}`; // so that the next one doesn't keep you waiting
+      await shot.heard;
+      await this.wait(5000, mine, () => !piles.waiting && !$("flight").width);
+      await this.wait(photo.said === "right" ? 1800 : 3500, mine); // a mistake has more to read
+      if (!mine()) break;
+    }
+    if (this.run === run) this.end(mine() && photos.every((photo) => photo.said));
+  },
+  /** The clock stands still while it is paused or the tab is in the background. */
+  async wait(time, mine, done = () => false) {
+    while (time > 0 && mine() && !this.skip && !done()) {
+      await new Promise((next) => setTimeout(next, 100));
+      if (!this.paused && !document.hidden) time -= 100;
+    }
+  },
+  pause(paused = true) {
+    this.paused = paused;
+    $("pause").textContent = paused ? "Go on" : "Pause";
+    // A screen reader would read out every photo
+    document.querySelector(".reply").setAttribute("aria-live", paused || $("tour").hidden ? "polite" : "off");
+  },
+  show(on) {
+    $("tour").hidden = !on;
+    $("pick").hidden = on;
+    $("top").classList.toggle("touring", on);
+  },
+  end(finished) {
+    const focused = $("tour").contains(document.activeElement);
+    this.run++;
+    this.show(false);
+    this.pause(false);
+    if (finished) $("samples").scrollIntoView({ block: "start", behavior: still() ? "auto" : "smooth" });
+    if (focused) $(finished ? "game" : "file").focus({ preventScroll: true });
+  },
+};
 
 // ---- start ------------------------------------------------------------------------------------------------------------
 
@@ -467,6 +520,7 @@ function fill() {
   piles.canvases = classes.map(() => el("canvas", { "aria-hidden": "true" }));
   $("scores").append(...classes.map((name, k) => el("div", {}, piles.canvases[k], el("dt", {}, capital(thing(name))), el("dd"))));
   const none = photos.filter((photo) => photo.label < 0).length;
+  $("all").textContent = `Watch it try all ${photos.length}`;
   $("game").textContent = `It gets ${facts.known - facts.right} of these wrong. Can you find them?`;
   $("extra").textContent = `The last ${none} don’t count: they show none of its ten things.`;
   $("photos").append(...photos.map((photo) => {

@@ -27,10 +27,16 @@
         <p id="name"></p>
         <p id="meaning">Loading the network, about 1 MB…</p>
       </div>
-      <div class="pick">
+      <div class="pick" id="pick">
         <label class="button" for="file">Choose your photo</label>
         <input id="file" type="file" accept="image/*">
         <p><span class="mouse">Or drop one anywhere on this page.</span> It stays on your device.</p>
+      </div>
+      <div class="pick" id="tour" hidden>
+        <button type="button" class="button" id="pause">Pause</button>
+        <button type="button" class="button light" id="next">Next</button>
+        <button type="button" class="button light" id="stop">Stop</button>
+        <p id="where"></p>
       </div>
       <p id="problem" role="alert"></p>
       <noscript><p>This page needs JavaScript. The project is <a href="https://github.com/youssefmohammedex-code/cifar10-image-classifiers">on GitHub</a>.</p></noscript>
@@ -67,9 +73,9 @@
   <div class="wide">
   <section class="samples" id="samples" hidden>
     <div class="lead">
-      <h2 id="game"></h2>
-      <p><span id="found" aria-live="polite"></span> <span id="extra"></span></p>
-      <button type="button" class="button" id="all">Try them all</button>
+      <h2 id="game" tabindex="-1"></h2>
+      <p><span id="found" aria-live="polite"></span> <span id="extra"></span> <span id="bars"></span></p>
+      <button type="button" class="button" id="all">Watch it try them all</button>
     </div>
     <ul id="photos"></ul>
   </section>

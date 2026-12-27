@@ -141,7 +141,7 @@ def test_our_photos_get_the_answers_from_python(page, expected):
         expect(page.locator("#scores .top-score dt")).to_have_text(name.capitalize())
         meaning = page.inner_text("#meaning")
         right += meaning.startswith("That’s right.")
-        wrong += meaning.startswith("Wrong, it’s a dog.")
+        wrong += meaning.startswith("Wrong, it’s a dog, which got ")
         assert page.locator("#photos [aria-pressed=true]").count() == 1
     facts = json.loads((SITE / "info.json").read_text(encoding="utf-8"))["facts"]
     assert (right, right + wrong) == (facts["right"], facts["known"]) == (19, 22)
@@ -347,23 +347,89 @@ def test_nothing_flies_for_visitors_who_want_less_motion(context, address):
     page.close()
 
 
-def test_trying_them_all(page):
+def resting(page: Page, number: int) -> None:
+    """Wait until the tour shows this photo and its pixels have landed."""
+    expect(page.locator("#where")).to_have_text(f"Photo {number} of 23", timeout=WAIT)
+    page.wait_for_function("""(number) => document.querySelectorAll("#photos i").length > number
+        && !document.getElementById("flight").width
+        && [...document.querySelectorAll("#scores canvas")].some((c) => c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some((v) => v))""",
+                           arg=number, timeout=WAIT)
+
+
+def test_the_tour_goes_through_all_photos(page):
     expect(page.locator("#found")).to_have_text("Found 0 of 3.")
+    expect(page.locator("#all")).to_have_text("Watch it try the other 23")  # the frog is there from the start
     page.locator("#all").click()
-    expect(page.locator("#found")).to_have_text("You found all 3.", timeout=60_000)
-    expect(page.locator("#all")).to_be_hidden(timeout=60_000)
+    expect(page.locator("#pause")).to_be_focused()
+    height = page.evaluate("innerHeight")
+    for number in range(1, 24):
+        if number == 2:
+            resting(page, 2)  # by itself
+        expect(page.locator("#where")).to_have_text(f"Photo {number} of 23", timeout=WAIT)
+        page.wait_for_function("(number) => document.querySelectorAll('#photos i').length > number", arg=number, timeout=WAIT)
+        if number > 1:  # the page has arrived at the top: answer, buttons, photo and piles are in sight together
+            assert page.evaluate("document.getElementById('name').getBoundingClientRect().top") >= 0
+            low = page.evaluate("document.getElementById('scores').getBoundingClientRect().bottom")
+            assert low <= height + 12, (number, low, page.inner_text("#meaning"))
+            assert fits(page)
+            page.click("#next")
+    expect(page.locator("#found")).to_have_text("You found all 3.", timeout=WAIT)
+    expect(page.locator("#tour")).to_be_hidden(timeout=WAIT)
+    expect(page.locator("#pick")).to_be_visible()
+    expect(page.locator("#all")).to_be_hidden()
+    expect(page.locator("#game")).to_be_in_viewport()  # it ends at the photos with their scores
     said = page.locator("#photos span").all_inner_texts()
-    assert len(said) == 24 and all(said)
-    assert [text for text in said if "wrong" in text] == ["Frog, wrong", "Airplane, wrong", "Frog, wrong"]
-    assert said[-2:] == ["Cat, none fit", "Frog, none fit"]
+    assert len(said) == 24 and all(re.match(r"[A-Z][a-z]+ (<1|>99|\d+)%", text) for text in said)
+    assert [" ".join(text.split()) for text in said if "wrong" in text] == ["Frog 51%, wrong Dog 42%", "Airplane 58%, wrong Dog 13%", "Frog 47%, wrong Dog 2%"]
+    assert all(text.endswith("none fit") for text in said[-2:])
     assert fits(page)
 
 
-def test_choosing_a_photo_stops_trying_them_all(page):
+def test_every_photo_of_the_tour_stays_long_enough(page):
     page.locator("#all").click()
-    expect(page.locator("#photos span").nth(1)).not_to_be_empty(timeout=WAIT)
-    give(page, Image.new("RGB", (64, 64), (200, 30, 30)))
+    for number in (1, 2):
+        resting(page, number)
+        page.wait_for_timeout(1200)
+        expect(page.locator("#where")).to_have_text(f"Photo {number} of 23", timeout=1)
+    expect(page.locator("#where")).to_have_text("Photo 3 of 23", timeout=WAIT)
+
+
+def test_the_tour_can_be_paused_and_stopped(page):
+    page.locator("#all").click()
+    resting(page, 1)
+    page.click("#pause")
+    expect(page.locator("#pause")).to_have_text("Go on")
+    page.wait_for_timeout(3000)
+    expect(page.locator("#where")).to_have_text("Photo 1 of 23")
+    page.click("#next")  # one at a time, still paused
+    resting(page, 2)
+    page.wait_for_timeout(2500)
+    expect(page.locator("#where")).to_have_text("Photo 2 of 23")
+    page.click("#pause")
+    expect(page.locator("#where")).to_have_text("Photo 3 of 23", timeout=WAIT)
+    page.locator("#frame").focus()
+    page.keyboard.press("+")  # looking closer pauses it too
+    expect(page.locator("#pause")).to_have_text("Go on")
+    page.click("#stop")
+    expect(page.locator("#tour")).to_be_hidden()
+    page.wait_for_timeout(500)  # an answer that was already on its way
+    name = page.inner_text("#name")
+    page.wait_for_timeout(2500)
+    assert page.inner_text("#name") == name
+    page.locator("#all").click()  # and on with the rest
+    expect(page.locator("#where")).to_have_text(re.compile("^Photo 1 of 2[01]$"))
+    page.click("#stop")
+    page.locator("#all").click()  # stopped and started at once: only one tour runs
     page.wait_for_timeout(1500)
+    expect(page.locator("#where")).to_have_text(re.compile("^Photo 1 of"))
+
+
+def test_choosing_a_photo_ends_the_tour(page):
+    page.locator("#all").click()
+    resting(page, 1)
+    give(page, Image.new("RGB", (64, 64), (200, 30, 30)))
+    expect(page.locator("#tour")).to_be_hidden()
+    page.wait_for_timeout(2500)
     assert (seen(page) == (200, 30, 30)).all()  # still the visitor's own photo
     expect(page.locator("#all")).to_be_visible()
 
